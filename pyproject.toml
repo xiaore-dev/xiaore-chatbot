@@ -1,0 +1,41 @@
+[project]
+name = "chatbot"
+version = "0.0.1"
+description = "A basic QQ chatbot built with NoneBot2 and OneBot V11"
+readme = "README.md"
+authors = [
+    { name = "x1975544-cloud", email = "xiaore2004@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "nonebot-adapter-onebot>=2.4.6",
+    "nonebot2[fastapi]>=2.5.0",
+]
+
+[project.scripts]
+chatbot = "chatbot:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.nonebot]
+plugin_dirs = ["plugins"]
+builtin_plugins = []
+[tool.nonebot.plugins]
+"@local" = []
+
+
+[tool.nonebot.adapters]
+"@local" = []
+nonebot-adapter-onebot = [{name = "OneBot V11", module_name = "nonebot.adapters.onebot.v11"}]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "websockets>=14",
+]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
