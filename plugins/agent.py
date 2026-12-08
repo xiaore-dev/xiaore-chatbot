@@ -30,6 +30,19 @@ def _redact_event_log(record):
         and record["level"].name == "SUCCESS"
     ):
         record["message"] = "收到事件"
+    elif (
+        record["name"] == "nonebot.utils"
+        and record["function"] == "log"
+        and record["message"].startswith((
+            "OneBot V11 | Event Parser Error",
+            "OneBot V11 | Failed to parse event.",
+            "OneBot V11 | Error when getting message reply info:",
+            "OneBot V11 | Error while process data from websocket",
+            "OneBot V11 | User is calling me",
+        ))
+    ):
+        record["message"] = "OneBot 事件或连接诊断已脱敏"
+        record["exception"] = None
 
 
 @get_driver().on_startup

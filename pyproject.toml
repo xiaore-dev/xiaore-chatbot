@@ -32,7 +32,7 @@ builtin_plugins = []
 
 [tool.nonebot.adapters]
 "@local" = []
-nonebot-adapter-onebot = [{name = "OneBot V11", module_name = "nonebot.adapters.onebot.v11"}]
+nonebot-adapter-onebot = [{name = "OneBot V11", module_name = "chatbot.onebot"}]
 
 [dependency-groups]
 dev = [

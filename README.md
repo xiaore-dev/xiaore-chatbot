@@ -1,6 +1,6 @@
 # xiaore-chatbot
 
-个人 QQ 聊天机器人，支持基础指令、娱乐指令、单局猜拳和 `/agent`。v0.0.3 完成 Agent Stage C，支持私聊和群聊中的短期连续对话与会话清空。真实 QQ 人工验收由用户实际操作确认 20/20 项通过。[v0.0.3 版本说明](docs/RELEASE_v0.0.3.md)
+个人 QQ 聊天机器人，支持基础指令、娱乐指令、单局猜拳和 `/agent`。已发布的 v0.0.3 完成 Agent Stage C，真实 QQ 人工验收由用户实际操作确认 20/20 项通过。v0.0.4 的 D1 群消息感知和 D2 群聊上下文均默认关闭，真实 QQ 验收均待用户执行。[v0.0.3 版本说明](docs/RELEASE_v0.0.3.md) · [D1 验收](docs/TEST_PLAN.md#agent-stage-d1-真实-qq-人工验收) · [D2 验收](docs/TEST_PLAN.md#agent-stage-d2-真实-qq-人工验收)
 
 ## 技术架构
 
@@ -124,6 +124,34 @@ pytest 覆盖基础指令、模拟客户端、游戏 Stage A 和 Stage B 的业�
 收到「Agent 当前未启用或配置不可用」时，查看启动日志中的 `agent_startup`。QQ 进程启动时，如果项目 `.env` 定义了 `AGENT_ENABLED`，就从文件成套读取启用开关、密钥、地址、模型及模型请求参数。用进程环境部署时，在项目 `.env` 中省略 `AGENT_ENABLED`。真实凭据环境使用 `LOG_LEVEL=INFO`，因为 NoneBot 的 DEBUG 启动日志会输出完整配置。
 
 用户已在真实 QQ 核对 Stage C 的私聊与群聊连续对话、跨请求工具调用、历史隔离、清空及并发保护。[Stage C 人工验收记录](docs/TEST_PLAN.md#agent-stage-c-真实-qq-人工验收)
+
+## 群消息感知
+
+Stage D1 默认关闭。只在已获明确授权并告知成员的测试群启用。在本地 `.env` 设置 `SOCIAL_ENABLED=true`，将允许的群号填入 `SOCIAL_GROUP_ALLOWLIST`，多个群号用英文逗号分隔，然后重启机器人。空白名单时不会感知任何群。
+
+| 设置 | 默认值 |
+| --- | ---: |
+| `SOCIAL_ENABLED` | `false` |
+| `SOCIAL_GROUP_ALLOWLIST` | 空 |
+| `SOCIAL_MAX_MESSAGE_CHARS` | 2000 |
+| `SOCIAL_DEDUP_TTL` | 300 秒 |
+| `SOCIAL_DEDUP_MAX_ENTRIES` | 4096 |
+
+D1 负责 OneBot 片段标准化和事件去重。运行时用 `LOG_LEVEL=INFO` 查看 `social_startup` 和 `social_message` 元数据。测试群不要发送敏感内容。[配置与日志](docs/DESIGN_AGENT.md#agent-stage-d1-消息感知) · [真实 QQ 验收步骤](docs/TEST_PLAN.md#agent-stage-d1-真实-qq-人工验收)
+
+## 群聊上下文
+
+Stage D2 在 D1 已启用且群白名单允许时生效。在同一获授权的测试配置中设置 `SOCIAL_CONTEXT_ENABLED=true` 并重启。D2 按机器人和群维护近期消息窗口，同群成员共用窗口，每条消息保留发送者和引用 ID。普通消息保持静默，群聊上下文只在内存中短期保留。`/agent` 继续使用原有用户会话，群聊上下文不会发给模型。
+
+| 设置 | 默认值 |
+| --- | ---: |
+| `SOCIAL_CONTEXT_ENABLED` | `false` |
+| `SOCIAL_CONTEXT_MAX_MESSAGES` | 每群 30 条 |
+| `SOCIAL_CONTEXT_MAX_CHARS` | 每群 12000 个正文字符 |
+| `SOCIAL_CONTEXT_MESSAGE_TTL` | 600 秒 |
+| `SOCIAL_CONTEXT_MAX_GROUPS` | 64 群 |
+
+验收查看 `group_context_startup` 和 `group_context` 日志中的计数、修订号及引用状态。清理或重启后旧消息不会保留。[D2 配置与日志](docs/DESIGN_AGENT.md#agent-stage-d2-群聊上下文) · [真实 QQ 验收步骤](docs/TEST_PLAN.md#agent-stage-d2-真实-qq-人工验收)
 
 ## Agent Stage A 配置与验收
 

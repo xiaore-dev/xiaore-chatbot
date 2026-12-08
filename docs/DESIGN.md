@@ -26,6 +26,10 @@ Stage A 的五个娱乐插件和 Stage B 的猜拳插件由 `plugins/` 自动加
 
 `plugins/agent.py` 提供显式 `/agent` 命令。它使用与娱乐指令一致的 Matcher 优先级、阻断及参数空白规则，将纯文本任务交给平台无关的 Agent Service，并向原始会话发送纯文本回复。v0.0.3 的短期会话按发起人隔离，桥接端确认投递后保存正常完成的对话轮次。`/agent --reset` 清空发起人的当前会话。[Agent Stage C 设计](DESIGN_AGENT.md#agent-stage-c-会话管理) · [真实 QQ 验收](TEST_PLAN.md#agent-stage-c-真实-qq-人工验收)
 
+`plugins/social.py` 的 D1 群消息感知使用优先级 `20` 和 `block=False`。优先级 `10` 的固定指令和 `/agent` 继续走原有路径。`chatbot.onebot.Adapter` 继承 OneBot V11 的连接与事件解析，允许群里的普通引用消息直接进入 NoneBot 分发，因此无需查找引用原文。[D1 设计](DESIGN_AGENT.md#agent-stage-d1-消息感知)
+
+D2 从同一个感知 handler 获取 D1 已接受的 `NormalizedMessage`。启用时，handler 将授权群的消息交给平台无关的群上下文管理器。这个路径只在内存追加和清理窗口，普通群消息保持静默。`/agent` 继续从独立的 Stage C 用户会话获取历史。[D2 设计](DESIGN_AGENT.md#agent-stage-d2-群聊上下文)
+
 娱乐功能仅使用当前消息、本地时间、随机逻辑和静态语录，无需持久化。测试使用固定日期或可控的随机来源验证规则，并通过独立进程验证真实的本地 WebSocket 收发。
 
 ## 模拟客户端

@@ -4,6 +4,8 @@
 
 现有 QQ 机器人已实现游戏 Stage A 的五条娱乐指令及 Stage B 的单局猜拳。游戏 Stage C～F 暂停。Agent Stage A、B、C 均已完成并由用户确认验收通过。Stage A 交付 LLM 客户端、工具注册、执行循环和预算。Stage B 交付 QQ 接入及业务工具。v0.0.3 的 Stage C 交付短期会话管理。[原游戏需求](PRD_v0.0.2.md)
 
+长期方向是以手写 Agent 核心逐步加入社交感知、行为决策、持续记忆和工具执行。v0.0.4 当前范围到 Agent Stage D2。
+
 ## Agent Stage A ReAct Core
 
 - 复用异步 OpenAI 兼容客户端及其配置，支持注入模型替身。核心使用 Python 自行实现，调用 OpenAI SDK 的 Function Calling 接口。
@@ -26,8 +28,31 @@
 - 支持纯文本 `/agent --reset` 精确清空发起人所在会话。清空不调用模型。会话正在执行时返回忙碌提示。
 - 日志使用 `turn_id` 关联会话变更、历史轮数和字符数、裁剪及提交状态，不记录历史正文、推理和凭据。重启后清空内存历史。
 
+## Agent Stage D 路线
+
+| 阶段 | 交付范围 | 状态 |
+| --- | --- | --- |
+| D1 Message Perception | 授权群普通消息的标准化、过滤、短期去重与元数据日志 | 本地验收完成，真实 QQ 待用户验收 |
+| D2 Group Context | 多人群聊上下文 | 本阶段，真实 QQ 待用户验收 |
+| D3 Wakeup Policy | 用确定性规则判断是否唤醒 | 规划 |
+| D4 Message Buffer | 在有界时间和容量内收集多条消息 | 规划 |
+| D5 Social Decision | 自主参与、沉默、冷却和限频 | 规划 |
+
+D1 的感知入口默认关闭，测试群需明确授权并告知成员。只有白名单群中的普通消息进入感知路径。适配层从 OneBot 片段提取文本、提及目标、引用 ID 和类型，产出平台无关的不可变消息。D1 去重只保留有时限的消息标识。D1 的感知路径继续独立于外部模型、远程引用查询、媒体下载、QQ 回复和 Agent Session。
+
+### D2 群聊上下文
+
+- 只接收 D1 已接受且获授权的群消息。按平台、机器人和群隔离多人窗口，保留每条消息的发送者，并按实际接收顺序追加。同一消息 ID 在保留窗口内只能出现一次。
+- 群上下文默认关闭，启用时只在进程内存中短期保存。以消息数、字符数、单条元数据、消息 TTL 和群数共同约束。按完整消息裁剪，空闲时定期清理，关闭或重启后清空。
+- 提供不可变快照、修订编号、窗口内单跳引用解析和有界文本表示。引用是消息 ID 的关联。群聊内容维持不可信数据的身份，群上下文不会加入 `/agent` 的模型消息。
+- D2 沿用 D1 的 matcher、白名单和过滤，运行期间普通群消息保持静默。D3 唤醒、D4 攒批及 D5 自主参与继续按路线图规划。
+
 ## 验收
 
 使用模型替身和内存模拟传输离线验证配置、消息协议、顺序执行、授权及参数约束、状态隔离、异常、超时、预算和取消。运行全部已有测试，核验插件及 OneBot V11 收发。用户已确认 MiniMax-M3.1-Flash 的单次 Function Calling、多轮 ReAct 联调、本地 OneBot 模拟客户端及 Stage B 的真实 QQ 人工验收。Stage B 真实 QQ 人工验收共 21/21 项通过。[Agent 设计](DESIGN_AGENT.md) · [Stage A 验收](TEST_PLAN.md#agent-stage-a-react-core-验收) · [Stage B 人工验收](TEST_PLAN.md#agent-stage-b-真实-qq-人工验收)
 
 Stage C 使用可控时钟与模型替身验证会话容量、过期、隔离、连续上下文和提交边界，以本地 OneBot 回执验证投递和清空流程。Stage C 真实 QQ 人工验收由用户实际操作确认 20/20 项通过。[Stage C 本地验收](TEST_PLAN.md#agent-stage-c-本地验收) · [Stage C 人工验收](TEST_PLAN.md#agent-stage-c-真实-qq-人工验收)
+
+D1 使用 OneBot 事件替身、可控单调时钟和本地模拟客户端验证。真实 QQ 验收待用户执行。[D1 本地验收](TEST_PLAN.md#agent-stage-d1-本地验收) · [D1 真实 QQ 验收](TEST_PLAN.md#agent-stage-d1-真实-qq-人工验收)
+
+D2 使用可控时钟、本地 OneBot 模拟和模型替身验证追加、隔离、去重、容量、快照、引用及清理。真实 QQ 验收待用户执行，以计数、修订及引用状态作为核验依据。[D2 本地验收](TEST_PLAN.md#agent-stage-d2-本地验收) · [D2 真实 QQ 验收](TEST_PLAN.md#agent-stage-d2-真实-qq-人工验收)

@@ -295,3 +295,69 @@ git diff --check
 7. 在测试实例中停机并重启后复用原账号和原群，确认历史从零轮开始。若需人工复验空闲过期，可在测试实例配置较短的 `AGENT_SESSION_IDLE_TIMEOUT`，记录成功回执后等过期再发起请求，核对 `agent_session` 的过期事件和新请求的历史轮数。
 
 按手机 QQ 的实际回复和 `turn_id` 记录每项通过、失败或未运行。桥接端成功回执用于判断历史提交条件。凭据、正文及完整工具回执留在本地。
+
+## Agent Stage D1 本地验收
+
+开发前在 `v0.0.3` 基线上运行全量回归，400 项通过。D1 新增 78 项单元测试和 10 项 OneBot 模拟集成测试，最终全量 488 项通过，0 失败、0 跳过。离线锁文件检查和 `git diff --check` 均通过。模型使用替身，去重时间使用可控单调时钟。
+
+| 验收项 | 本地覆盖 |
+| --- | --- |
+| 标准化 | 不可变字段、文本多段拼接和字符上限、结构化提及及引用、媒体与未知类型、空消息和异常输入 |
+| 启用与过滤 | 默认关闭、空或无效白名单保持关闭、只接收白名单群、过滤私聊、自身消息、已知与非法命令形式 |
+| 去重 | 同一事件并发抵达只接受一次、跨群和跨账号独立、到期及容量淘汰 |
+| 与 Agent 和 OneBot 的边界 | 普通消息没有模型调用、会话写入或 QQ 投递。普通引用消息没有 `get_msg` 请求，原有引用指令仍可沿用 OneBot 查询 |
+| 日志 | 默认日志未输出群聊正文、原始事件、素材字段、群号或成员 ID。异常事件的模拟原始载荷也未出现 |
+
+```sh
+uv run --locked pytest -v tests/test_perception.py tests/test_onebot_message.py
+uv run --locked pytest -v tests/test_integration.py -k social
+uv lock --check --offline --no-cache
+uv run --locked pytest -v
+git diff --check
+```
+
+## Agent Stage D1 真实 QQ 人工验收
+
+待用户执行。只使用明确授权且成员已经知情的测试群，并使用无敏感信息的测试文本与媒体。
+
+1. 用默认关闭配置启动，在测试群发一条普通消息，核对没有机器人回复与 `social_message status=accepted`。空白名单也应保持静默。
+2. 在本地 `.env` 设置 `SOCIAL_ENABLED=true`，将获授权的测试群填入 `SOCIAL_GROUP_ALLOWLIST`。在项目根目录执行 `LOG_LEVEL=INFO uv run --locked nb run`，确认 `social_startup status=enabled` 并等待 LLBot 连接。
+3. 依次发普通文本、带换行的文本、结构化 @ 成员、@ 机器人、引用及带图片或表情的混合消息。核对 `segment_types`、`text_chars`、`mentions_bot` 与 `has_reply`，确认手机 QQ 没有收到自动回复。再发送作为纯文本的 CQ 样式字符串，确认它只计为文本。
+4. 在另一个未授权群及私聊发送普通消息，再用机器人账号在测试群发送一条消息。核对这三处均无感知记录。
+5. 在授权群执行 `/help`、`/dice` 和已配置的 `/agent`，确认原有回复与会话正常。发送 `/agent测试` 和 `/不存在`，确认没有感知记录。用 `/agent` 建立一个测试代号，在普通聊天中发另一个代号，再用 `/agent` 追问，核对原会话结果与历史计数。
+6. 如桥接器支持受控地重放同一条测试事件，核对一次 `accepted` 和后续的 `duplicate`。手工重发同样的文字会获得新消息 ID，属于不同事件。无法重放时保留本地 OneBot 验证证据。
+7. 检查运行日志只含所需元数据，群聊正文、原始事件、素材字段、群号和成员 ID 留在本地消息中。使用 `LOG_LEVEL=INFO`，当前 NoneBot 启动时的 DEBUG 配置日志可能包含密钥。按实际操作记录通过、失败或未执行的项目。
+
+## Agent Stage D2 本地验收
+
+开发前全量基线 488 项通过，失败和跳过均为 0。D2 使用可控单调时钟、模型替身和本地 OneBot 模拟客户端，自动化测试不需要真实模型凭据。
+
+新增 60 项单元测试，其中群上下文核心 52 项、生命周期 5 项、配置组合 3 项。关联专项共 107 项通过。新增 10 项 D2 OneBot 模拟用例，与原有 10 项 D1 用例一起通过。最终全量 558 项通过，0 失败、0 跳过，离线锁文件检查和 `git diff --check` 均通过。
+
+| 验收项 | 本地覆盖 |
+| --- | --- |
+| 数据与快照 | 多发送者追加、平台与机器人及群隔离、重复和异常平台时间戳、按实际接收顺序输出、不可变快照、修订及读写一致性 |
+| 去重与容量 | 窗口内消息 ID 唯一、D1 去重逐出后的重放、消息数和字符数上限、单条正文及元数据校验、群 LRU |
+| 过期与关闭 | 单调时钟到期、读写清理、无人访问时的定期清理、关闭任务和缓存释放 |
+| 引用与构建 | 同群单跳引用、缺失或过期引用、跨群及跨账号隔离、完整消息边界下的有界文本表示 |
+| 入口与隐私 | 默认关闭、D1 关闭或群未授权拒绝写入、D1 单独开启时不保存正文、异常输入与日志脱敏 |
+| 回归 | 普通群消息保持静默且无模型调用，`/agent` 历史、`/agent --reset` 和其他固定指令沿用原行为 |
+
+```sh
+uv lock --check --offline --no-cache
+uv run --locked pytest -v tests/test_group_context.py tests/test_group_context_lifecycle.py tests/test_perception.py
+uv run --locked pytest -v tests/test_integration.py -k 'social or group_context'
+uv run --locked pytest -v
+git diff --check
+```
+
+## Agent Stage D2 真实 QQ 人工验收
+
+待用户执行。D1 的完整真实 QQ 验收也待确认。使用已获明确授权且成员知情的测试群，用无敏感信息的受控消息操作。只记录服务端的状态、计数、修订编号和加盐 `chat_ref`，无需抄录消息正文、原始群号、成员 ID 或原始事件。
+
+1. 启动 D1，将 `SOCIAL_CONTEXT_ENABLED` 留为 `false`，在白名单群发一条普通测试消息。核对服务端有 `social_message status=accepted`，没有 `group_context` 写入事件，手机 QQ 没有机器人回复。可再关闭 D1 并单独开启 D2，确认没有写入。
+2. 保持 D1 白名单，只在本地测试配置设置 `SOCIAL_CONTEXT_ENABLED=true`。运行 `LOG_LEVEL=INFO uv run --locked nb run`，核对 `group_context_startup status=enabled`，等待 LLBot 连接。由两位成员在同一授权群连续发送受控消息，核对同一 `chat_ref` 下消息数增加、修订编号递增。再向另一个授权群发送单条消息，核对独立 `chat_ref` 和独立消息计数。未授权群、普通私聊及机器人自身消息均不应产生 D2 写入。
+3. 在授权群引用窗口内一条受控消息并发送普通回复，核对 `reference=resolved`。随后引用已过期或已因容量被淘汰的消息，核对 `reference=unresolved`。双方都应保持 QQ 静默。若有受控事件重放工具，重放同一条测试消息，确认窗口消息数和修订编号不因重复而增加。手工发送同样文字会产生新 ID。
+4. 在测试实例临时把 `SOCIAL_CONTEXT_MAX_MESSAGES` 调小并设置较短的 `SOCIAL_CONTEXT_MESSAGE_TTL`。连续发送超过条数上限的受控消息，核对日志计数未超限。然后停止发消息并等待过期及下一次清理，核对 `event=expired` 和过期计数。再发一条消息并在过期前关闭实例，核对 `event=cleared`、缓存群数降为零及服务正常退出。重启时群窗口从首次写入开始计数。
+5. 在授权群先用 `/agent` 建立一个受控标识，再发普通消息并追问，核对原 Stage C 用户会话未被普通群内容改写。复验 `/agent --reset`、`/help` 和 `/dice`，确认命令照常回复且没有 D2 写入。普通消息期间核对没有模型请求记录或 QQ 投递动作。
+6. 检查日志只含元数据，结束后关闭测试配置中的 D2。真实运行使用 `LOG_LEVEL=INFO`，NoneBot 启动阶段 DEBUG 配置日志仍可能输出凭据。逐项记录通过、失败或未执行状态。
