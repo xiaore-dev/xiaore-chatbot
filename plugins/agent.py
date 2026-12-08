@@ -11,11 +11,12 @@ from nonebot.params import CommandArg, RawCommand
 from chatbot.agent.config import AgentConfig
 from chatbot.agent.errors import LLMConfigurationError
 from chatbot.agent.llm_client import OpenAICompatibleClient
-from chatbot.agent.service import AgentRequest, AgentService, MAX_TASK_CHARS, SessionKey
+from chatbot.agent.service import AgentReply, AgentRequest, AgentService, MAX_TASK_CHARS
+from chatbot.agent.session import SessionKey, SessionManager
 from chatbot.agent.tools import build_qq_registry
 
 
-USAGE = "用法：/agent <任务内容>，例如 /agent 掷 2 颗六面骰。仅支持纯文本任务。"
+USAGE = "用法：/agent <任务内容>，例如 /agent 掷 2 颗六面骰。仅支持纯文本任务。\n/agent --reset 清空当前会话。"
 _service: AgentService | None = None
 _log_bridge = LoguruHandler()
 _core_log = logging.getLogger("chatbot.agent")
@@ -39,10 +40,12 @@ async def start_agent() -> None:
     _core_log.addHandler(_log_bridge)
     _core_log.propagate = False
     try:
-        config = AgentConfig.from_env()
+        config = AgentConfig.from_env(prefer_file_model=True)
         if config.enabled:
             registry = build_qq_registry()
-            _service = AgentService(OpenAICompatibleClient(config), registry)
+            _service = AgentService(
+                OpenAICompatibleClient(config), registry, sessions=SessionManager(config.session),
+            )
     except LLMConfigurationError as error:
         logger.warning("agent_startup status=configuration_error reason={}", error)
     else:
@@ -75,46 +78,60 @@ agent_cmd = on_command(
 )
 
 
-async def deliver(bot: Bot, event: MessageEvent, request: AgentRequest, text: str) -> None:
+async def deliver(bot: Bot, event: MessageEvent, request: AgentRequest, reply: AgentReply) -> bool:
+    chat_type = request.session.chat_type
+    logger.info("agent_reply turn_id={} chat_type={} reason={}", request.turn_id, chat_type, reply.reason)
     delivery = "cancelled"
     try:
-        await bot.send(event, MessageSegment.text(text))
-        delivery = "ok"
+        receipt = await bot.send(event, MessageSegment.text(reply.text))
+        # OneBot send_msg returns an integer message ID on confirmed success.
+        confirmed = isinstance(receipt, dict) and type(receipt.get("message_id")) is int
+        delivery = "ok" if confirmed else "unconfirmed"
     except Exception:
         delivery = "failed"
     finally:
         logger.info(
-        "agent_delivery turn_id={} chat_type={} status={}",
-        request.turn_id, request.session.kind, delivery,
-    )
+            "agent_delivery turn_id={} chat_type={} status={}",
+            request.turn_id, chat_type, delivery,
+        )
+    return delivery == "ok"
 
 
 @agent_cmd.handle()
 async def handle_agent(bot: Bot, event: MessageEvent, args: Message = CommandArg()) -> None:
     task = args.extract_plain_text().strip()
-    session = (
-        SessionKey(bot.self_id, "group", event.group_id)
-        if isinstance(event, GroupMessageEvent)
-        else SessionKey(bot.self_id, "private", event.user_id)
+    group = isinstance(event, GroupMessageEvent)
+    session = SessionKey(
+        platform="qq", bot_id=bot.self_id, chat_type="group" if group else "private",
+        chat_id=event.group_id if group else event.user_id, user_id=event.user_id,
     )
     request = AgentRequest(session, task)
     service = _service
     if not task or any(not segment.is_text() for segment in args):
-        reason, text = "usage", USAGE
+        reply = AgentReply("usage", USAGE)
     elif len(task) > MAX_TASK_CHARS:
-        reason, text = "task_too_long", f"Agent 任务请控制在 {MAX_TASK_CHARS} 字以内。"
+        reply = AgentReply("task_too_long", f"Agent 任务请控制在 {MAX_TASK_CHARS} 字以内。")
     elif service is None:
-        reason, text = "unavailable", "Agent 当前未启用或配置不可用。"
+        reply = AgentReply("unavailable", "Agent 当前未启用或配置不可用。")
+    elif task == "--reset":
+        reply = service.reset(request)
     else:
-        try:
-            reply = await service.run(request)
-        except asyncio.CancelledError:
-            logger.info(
-                "agent_delivery turn_id={} chat_type={} status=not_attempted",
-                request.turn_id, session.kind,
-            )
-            raise
-        reason, text = reply.reason, reply.text
+        delivery_started = False
 
-    logger.info("agent_reply turn_id={} chat_type={} reason={}", request.turn_id, session.kind, reason)
-    await deliver(bot, event, request, text)
+        async def send_reply(result: AgentReply) -> bool:
+            nonlocal delivery_started
+            delivery_started = True
+            return await deliver(bot, event, request, result)
+
+        try:
+            await service.run(request, deliver=send_reply)
+        except asyncio.CancelledError:
+            if not delivery_started:
+                logger.info(
+                    "agent_delivery turn_id={} chat_type={} status=not_attempted",
+                    request.turn_id, session.chat_type,
+                )
+            raise
+        return
+
+    await deliver(bot, event, request, reply)

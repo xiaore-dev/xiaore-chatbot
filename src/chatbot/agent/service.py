@@ -1,12 +1,13 @@
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Literal
 from uuid import uuid4
 
 from .budget import TurnBudget
 from .llm_client import LLMClient
-from .react import ReActEngine, RunResult, RunStatus
+from .react import ReActEngine, RunResult, RunStatus, TerminationReason
+from .session import ConversationHistory, SessionKey, SessionManager, SessionRejection, build_context
 from .tool_registry import ToolRegistry
 from .tools import QQ_TOOLS
 
@@ -21,13 +22,6 @@ SYSTEM_PROMPT = (
 
 
 @dataclass(frozen=True)
-class SessionKey:
-    bot_id: str
-    kind: Literal["private", "group"]
-    chat_id: int
-
-
-@dataclass(frozen=True)
 class AgentRequest:
     session: SessionKey
     task: str = field(repr=False)
@@ -38,6 +32,14 @@ class AgentRequest:
 class AgentReply:
     reason: str
     text: str = field(repr=False)
+
+
+type DeliverReply = Callable[[AgentReply], Awaitable[bool]]
+type ChatSlot = tuple[str, str, str, int]
+
+_BUSY = AgentReply("busy", "Agent 正忙，请稍后再试。")
+_CLOSING = AgentReply("closing", "Agent 正在关闭，请稍后再试。")
+_CAPACITY = AgentReply("session_capacity", "Agent 会话容量已满，请稍后再试。")
 
 
 def _reply(result: RunResult) -> AgentReply:
@@ -62,53 +64,107 @@ class AgentService:
     def __init__(
         self, client: LLMClient, registry: ToolRegistry, *,
         budget: TurnBudget = TurnBudget(), max_concurrent: int = 3,
+        sessions: SessionManager | None = None,
     ) -> None:
         self._client = client
         self._engine = ReActEngine(client, registry)
         self._budget = budget
         self._max_concurrent = max_concurrent
-        self._active: dict[SessionKey, asyncio.Task] = {}
+        self._sessions = sessions if sessions is not None else SessionManager()
+        self._active: dict[ChatSlot, asyncio.Task] = {}
         self._closing = False
         self._close_lock = asyncio.Lock()
 
-    async def run(self, request: AgentRequest) -> AgentReply:
+    def reset(self, request: AgentRequest) -> AgentReply:
+        if self._closing:
+            return _CLOSING
+        if not self._sessions.clear(request.session, turn_id=request.turn_id):
+            return _BUSY
+        return AgentReply("session_reset", "Agent 会话已清空。")
+
+    async def run(
+        self, request: AgentRequest, *, deliver: DeliverReply | None = None,
+    ) -> AgentReply:
         clock = asyncio.get_running_loop().time
         started = clock()
         session = request.session
+        slot = (session.platform, session.bot_id, session.chat_type, session.chat_id)
         reason = "cancelled"
         try:
+            # Admission and both reservations precede the first await.
             if self._closing:
-                reason = "closing"
-                return AgentReply(reason, "Agent 正在关闭，请稍后再试。")
-            if session in self._active or len(self._active) >= self._max_concurrent:
-                reason = "busy"
-                return AgentReply(reason, "Agent 正忙，请稍后再试。")
+                reply = _CLOSING
+            elif slot in self._active or len(self._active) >= self._max_concurrent:
+                reply = _BUSY
+            else:
+                history = self._sessions.acquire(session, turn_id=request.turn_id)
+                if history is SessionRejection.CAPACITY:
+                    reply = _CAPACITY
+                elif history is SessionRejection.BUSY:
+                    reply = _BUSY
+                else:
+                    task = asyncio.current_task()
+                    assert task is not None
+                    self._active[slot] = task
+                    try:
+                        reply = await self._run_turn(request, history, deliver)
+                    finally:
+                        self._sessions.release(session, turn_id=request.turn_id)
+                        del self._active[slot]
+                    reason = reply.reason
+                    return reply
 
-            # Admission and reservation are one event-loop step.
-            task = asyncio.current_task()
-            assert task is not None
-            self._active[session] = task
-            try:
-                result = await self._engine.run(
-                    [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": request.task},
-                    ],
-                    allowed_tools=QQ_TOOLS, budget=self._budget, turn_id=request.turn_id,
-                )
-                reply = _reply(result)
-                reason = reply.reason
-                return reply
-            except Exception:
-                reason = "internal_error"
-                return AgentReply(reason, "Agent 处理失败，请稍后再试。")
-            finally:
-                del self._active[session]
+            await self._deliver(request, reply, deliver)
+            reason = reply.reason
+            return reply
         finally:
             logger.info(
                 "agent_request turn_id=%s chat_type=%s reason=%s elapsed=%.3f",
-                request.turn_id, session.kind, reason, clock() - started,
+                request.turn_id, session.chat_type, reason, clock() - started,
             )
+
+    async def _run_turn(
+        self, request: AgentRequest, history: ConversationHistory, deliver: DeliverReply | None,
+    ) -> AgentReply:
+        turn_id = request.turn_id
+        logger.info(
+            "agent_context turn_id=%s history_turns=%d history_chars=%d",
+            turn_id, len(history.turns), history.char_count,
+        )
+        history_status: str | None = "cancelled"
+        try:
+            try:
+                result = await self._engine.run(
+                    build_context(SYSTEM_PROMPT, history, request.task),
+                    allowed_tools=QQ_TOOLS, budget=self._budget, turn_id=turn_id,
+                )
+                reply = _reply(result)
+            except Exception:
+                reply = AgentReply("internal_error", "Agent 处理失败，请稍后再试。")
+
+            confirmed = await self._deliver(request, reply, deliver)
+            if reply.reason != TerminationReason.FINAL_REPLY:
+                history_status = "turn_failed"
+            elif not confirmed:
+                history_status = "delivery_unconfirmed"
+            else:
+                self._sessions.commit(request.session, request.task, reply.text, turn_id=turn_id)
+                history_status = None
+            return reply
+        finally:
+            if history_status is not None:
+                logger.info("agent_history turn_id=%s status=%s", turn_id, history_status)
+
+    async def _deliver(
+        self, request: AgentRequest, reply: AgentReply, deliver: DeliverReply | None,
+    ) -> bool:
+        if deliver is None:
+            return False
+        try:
+            return (await deliver(reply)) is True
+        except Exception:
+            logger.info("agent_delivery turn_id=%s status=failed", request.turn_id)
+            return False
 
     async def aclose(self) -> None:
         async with self._close_lock:

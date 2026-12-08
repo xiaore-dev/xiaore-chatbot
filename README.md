@@ -1,6 +1,6 @@
 # xiaore-chatbot
 
-个人 QQ 聊天机器人。v0.0.2 包含五条基础指令、五条娱乐指令、单局猜拳和 `/agent`。Agent Stage A 和 Stage B 均已完成，用户实际操作确认真实 QQ 人工验收 21/21 项通过。
+个人 QQ 聊天机器人，支持基础指令、娱乐指令、单局猜拳和 `/agent`。v0.0.3 完成 Agent Stage C，支持私聊和群聊中的短期连续对话与会话清空。真实 QQ 人工验收由用户实际操作确认 20/20 项通过。[v0.0.3 版本说明](docs/RELEASE_v0.0.3.md)
 
 ## 技术架构
 
@@ -36,8 +36,10 @@ COMMAND_SEP=["."]
 LOG_LEVEL=INFO
 ```
 
+从项目根目录启动，保持 `LOG_LEVEL=INFO`。
+
 ```sh
-uv run --locked nb run
+LOG_LEVEL=INFO uv run --locked nb run
 ```
 
 按示例配置启动后，反向 WebSocket 地址为 `ws://127.0.0.1:8090/onebot/v11/ws`。已有服务运行时，可按测试计划启动使用临时环回端口的独立实例。模拟客户端连接未启用 Access Token 的测试实例。LLBot 审核用 Auth Token、OneBot Access Token 和 QQ 登录资料均应保存在本地。[本地人工验收](docs/TEST_PLAN.md#stage-a-本地人工验收)
@@ -98,22 +100,30 @@ uv run --locked python tests/mock_onebot.py --interactive --timeout 1
 uv run --locked pytest -v
 ```
 
-pytest 覆盖基础指令、模拟客户端、游戏 Stage A 和 Stage B 的业务规则及协议收发，以及 Agent 的模型客户端、ReAct 核心、请求服务和 QQ 插件。机器人集成测试自行启动和清理 NoneBot2 服务，使用系统分配的临时环回端口。Agent 专项测试使用模型替身和内存传输。
+pytest 覆盖基础指令、模拟客户端、游戏 Stage A 和 Stage B 的业务规则及协议收发，以及 Agent 的模型客户端、ReAct 核心、请求服务、短期会话和 QQ 插件。机器人集成测试自行启动和清理 NoneBot2 服务，使用系统分配的临时环回端口。Agent 专项测试使用模型替身、内存传输和可控时钟。
 
-## Agent Stage B QQ 使用
+## Agent QQ 使用
 
-从项目根目录运行机器人。按下方 MiniMax 示例配置本地 `.env`，将 `AGENT_ENABLED` 设为 `true`，然后执行 `uv run --locked nb run`。Agent 默认关闭，固定指令可直接使用。
+按下方 MiniMax 示例配置本地 `.env`，将 `AGENT_ENABLED` 设为 `true`，然后在项目根目录执行上面的启动命令。Agent 默认关闭，固定指令可直接使用。[安装和启动](#安装和启动)
 
-在与机器人的私聊或群聊发送 `/agent 掷 2 颗六面骰，列出点数和总和`，或发送 `/agent 从火锅、烧烤、外卖中随机选一个`。空发 `/agent` 会显示用法。任务支持最多 2000 个字符的纯文本，发送给模型的 QQ 消息仅限本条指令的任务正文。每个机器人账号下的每个私聊、每个群同一时间接收一个 Agent 推理请求，进程内最多同时处理三个，超限立即提示忙碌。固定指令继续走原有插件。
+在与机器人的私聊或群聊发送 `/agent 掷 2 颗六面骰，列出点数和总和`，再发送 `/agent 刚才的总和是多少？`，即可在同一会话中追问。空发 `/agent` 会显示用法。任务支持最多 2000 个字符的纯文本，普通群聊消息和固定指令继续由原有规则处理。
 
-收到「Agent 当前未启用或配置不可用」时，查看启动日志中的 `agent_startup`。启动终端已导出的 `AGENT_*` 会覆盖 `.env`。如果终端曾用于其他模型供应商，请在本地 `.env` 中一并设置启用开关、密钥、地址和模型，并用以下命令启动。真实凭据环境使用 `LOG_LEVEL=INFO`，因为 NoneBot 的 DEBUG 启动日志会输出完整配置。
+短期历史仅保留当前会话中已正常完成、且桥接端确认投递的 `/agent` 正文与最终回复。私聊按对方账号隔离，群聊按群和发起人隔离，机器人账号之间也各自独立。精确发送 `/agent --reset` 可清空发起人当前会话的历史。清空无需调用模型，当前会话忙碌时会提示稍后再试。
 
-```sh
-env -u AGENT_ENABLED -u AGENT_API_KEY -u AGENT_BASE_URL -u AGENT_MODEL \
-  LOG_LEVEL=INFO uv run --locked nb run
-```
+每个机器人账号下的每个私聊、每个群同一时间接收一个 Agent 请求，进程内最多同时处理三个。请求名额保留到回复投递结束，超限立即提示忙碌。历史保存在进程内存中，重启后清空。
 
-用户已在真实 QQ 核对私聊、群聊、工具执行日志和手机端回复。[Agent Stage B 验收](docs/TEST_PLAN.md#agent-stage-b-真实-qq-人工验收)
+| 配置 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `AGENT_SESSION_MAX_TURNS` | 8 | 每会话保留的完整用户与助手轮次上限 |
+| `AGENT_SESSION_MAX_CHARS` | 12000 | 每会话历史中用户与助手正文的字符数上限 |
+| `AGENT_SESSION_IDLE_TIMEOUT` | 1800 | 会话空闲过期时间，单位为秒 |
+| `AGENT_SESSION_MAX_SESSIONS` | 256 | 本进程缓存会话数上限 |
+
+可在本地 `.env` 设置这些值，进程环境中的同名会话设置优先。轮数、字符数和会话数需要正整数，过期时间需要有限正数。历史超过轮数或字符限制时按完整轮次移除旧消息，缓存到达上限时优先淘汰空闲最久的会话。[Stage C 设计](docs/DESIGN_AGENT.md#agent-stage-c-会话管理)
+
+收到「Agent 当前未启用或配置不可用」时，查看启动日志中的 `agent_startup`。QQ 进程启动时，如果项目 `.env` 定义了 `AGENT_ENABLED`，就从文件成套读取启用开关、密钥、地址、模型及模型请求参数。用进程环境部署时，在项目 `.env` 中省略 `AGENT_ENABLED`。真实凭据环境使用 `LOG_LEVEL=INFO`，因为 NoneBot 的 DEBUG 启动日志会输出完整配置。
+
+用户已在真实 QQ 核对 Stage C 的私聊与群聊连续对话、跨请求工具调用、历史隔离、清空及并发保护。[Stage C 人工验收记录](docs/TEST_PLAN.md#agent-stage-c-真实-qq-人工验收)
 
 ## Agent Stage A 配置与验收
 
@@ -153,7 +163,7 @@ from chatbot.agent.tools import register_add_tool
 async def main():
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger("chatbot.agent.react").setLevel(logging.INFO)
-    config = AgentConfig.from_env()
+    config = AgentConfig.from_env(prefer_file_model=True)
     if not config.enabled:
         raise SystemExit("请先启用 AGENT_ENABLED 并配置模型服务")
     registry = ToolRegistry()
@@ -186,10 +196,12 @@ PY
 
 ## 真实 QQ 联调状态
 
-用户实际操作确认真实 QQ 验收 **21/21 项通过**。指令路由 4/4、Agent 核心能力 3/3、业务工具 4/4、并发与隔离 3/3、原有功能补充验收 7/7。同群并发保护、群聊与私聊隔离及终端日志均已核验。[真实 QQ 验收记录](docs/TEST_PLAN.md#agent-stage-b-真实-qq-人工验收)
+v0.0.3 的真实 QQ 验收由用户实际操作确认 **20/20 项通过**。连续对话 3/3、跨请求工具调用 4/4、会话隔离 3/3、会话清空 3/3、稳定性 7/7。[v0.0.3 真实 QQ 验收记录](docs/TEST_PLAN.md#agent-stage-c-真实-qq-人工验收)
+
+v0.0.2 的真实 QQ 验收由用户实际操作确认 **21/21 项通过**。指令路由 4/4、Agent 核心能力 3/3、业务工具 4/4、并发与隔离 3/3、原有功能补充验收 7/7。同群并发保护、群聊与私聊隔离及终端日志均已核验。[v0.0.2 真实 QQ 验收记录](docs/TEST_PLAN.md#agent-stage-b-真实-qq-人工验收)
 
 ## 当前限制
 
-模拟客户端只处理测试私聊的 `send_msg`，每轮输入使用独立的 `user_id` 来区分当前回复和迟到回复。猜拳以一条指令结算一局。固定身份、游戏会话、猜数字、成语接龙以及全版本集成验收属于 Stage C～F 的后续工作。
+模拟命令行客户端只处理测试私聊的 `send_msg`，每轮输入使用独立的 `user_id` 来区分当前回复和迟到回复。Agent 连续对话的自动化验收由 OneBot 集成测试复用同一身份。猜拳以一条指令结算一局。模拟客户端固定身份、游戏会话、猜数字、成语接龙及游戏集成验收属于暂停的游戏 Stage C～F 规划。
 
 详细记录见 [版本需求](docs/PRD_v0.0.2.md)、[设计](docs/DESIGN.md)、[开发进度](docs/PROGRESS.md)和[测试计划](docs/TEST_PLAN.md)。

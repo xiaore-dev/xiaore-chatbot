@@ -8,6 +8,7 @@ from dotenv import dotenv_values
 from httpx2 import URL, InvalidURL
 
 from .errors import LLMConfigurationError
+from .session import SessionConfig
 
 
 _TIMEOUT_ERROR = "AGENT_LLM_TIMEOUT 必须是有限的正数"
@@ -47,6 +48,20 @@ def _parse_retries(value: str) -> int:
     raise LLMConfigurationError(_RETRIES_ERROR)
 
 
+def _parse_positive[Number: (int, float)](
+    value: str, name: str, convert: type[Number],
+) -> Number:
+    try:
+        number = convert(value)
+    except ValueError:
+        pass
+    else:
+        if number > 0 and (convert is int or number <= float_info.max):
+            return number
+    expected = "正整数" if convert is int else "有限的正数"
+    raise LLMConfigurationError(f"{name} 必须是{expected}")
+
+
 def _is_valid_base_url(value: str) -> bool:
     if not isinstance(value, str) or any(
         char in "\\?#" or char.isspace() or ord(char) < 32 or ord(char) == 127
@@ -79,6 +94,7 @@ class AgentConfig:
     model: str = field(default="", repr=False)
     timeout: float = 30.0
     max_retries: int = 0
+    session: SessionConfig = SessionConfig()
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
@@ -105,23 +121,40 @@ class AgentConfig:
         environ: Mapping[str, str] | None = None,
         *,
         env_file: str | PathLike[str] | None = ".env",
+        prefer_file_model: bool = False,
     ) -> "AgentConfig":
-        """读取 .env，进程环境或显式传入的环境映射可覆盖同名配置。"""
-        values = _read_env_file(env_file) if env_file is not None else {}
+        """Allow callers to use the dotenv model settings as a single configuration."""
+        file_values = _read_env_file(env_file) if env_file is not None else {}
+        values = file_values.copy()
         values.update(process_environ if environ is None else environ)
+        model_values = file_values if prefer_file_model and "AGENT_ENABLED" in file_values else values
 
-        def setting(name: str, default: str = "") -> str:
-            value = values.get(name)
+        def setting(source: Mapping[str, str | None], name: str, default: str = "") -> str:
+            value = source.get(name)
             return default if value is None else value.strip()
 
-        if not _parse_enabled(setting("AGENT_ENABLED")):
+        def model_setting(name: str, default: str = "") -> str:
+            return setting(model_values, name, default)
+
+        if not _parse_enabled(model_setting("AGENT_ENABLED")):
             return cls()
 
+        def session_setting[Number: (int, float)](key: str, default: Number) -> Number:
+            name = f"AGENT_SESSION_{key}"
+            return _parse_positive(setting(values, name, str(default)), name, type(default))
+
+        defaults = SessionConfig()
         return cls(
             enabled=True,
-            api_key=setting("AGENT_API_KEY"),
-            base_url=setting("AGENT_BASE_URL"),
-            model=setting("AGENT_MODEL"),
-            timeout=_parse_timeout(setting("AGENT_LLM_TIMEOUT", "30")),
-            max_retries=_parse_retries(setting("AGENT_LLM_MAX_RETRIES", "0")),
+            api_key=model_setting("AGENT_API_KEY"),
+            base_url=model_setting("AGENT_BASE_URL"),
+            model=model_setting("AGENT_MODEL"),
+            timeout=_parse_timeout(model_setting("AGENT_LLM_TIMEOUT", "30")),
+            max_retries=_parse_retries(model_setting("AGENT_LLM_MAX_RETRIES", "0")),
+            session=SessionConfig(
+                max_turns=session_setting("MAX_TURNS", defaults.max_turns),
+                max_chars=session_setting("MAX_CHARS", defaults.max_chars),
+                idle_timeout=session_setting("IDLE_TIMEOUT", defaults.idle_timeout),
+                max_sessions=session_setting("MAX_SESSIONS", defaults.max_sessions),
+            ),
         )

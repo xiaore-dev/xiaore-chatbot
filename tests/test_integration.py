@@ -33,6 +33,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 SERVER_SCRIPT = """
 import os
 import sys
+from pathlib import Path
 
 import nonebot
 import uvicorn
@@ -40,9 +41,23 @@ from nonebot.log import logger
 from nonebot.adapters.onebot.v11 import Adapter
 
 mock_agent = len(sys.argv) > 2
-os.environ["AGENT_ENABLED"] = "true" if mock_agent else "false"
+workdir = Path.cwd()
+os.environ["AGENT_ENABLED"] = "false"
 if mock_agent:
-    os.environ.update(AGENT_API_KEY="test-key", AGENT_BASE_URL="http://127.0.0.1:1/v1", AGENT_MODEL="mock")
+    # Simulate running from a shell with stale variables for a different provider.
+    (workdir / ".env").write_text(
+        "AGENT_ENABLED=true\\n"
+        "AGENT_API_KEY=test-key\\n"
+        "AGENT_BASE_URL=http://127.0.0.1:1/v1\\n"
+        "AGENT_MODEL=mock\\n",
+        encoding="utf-8",
+    )
+    os.environ.update(
+        AGENT_API_KEY="invalid shell key",
+        AGENT_BASE_URL="https://stale.example.invalid/v1", AGENT_MODEL="stale-model",
+        AGENT_SESSION_MAX_TURNS="8", AGENT_SESSION_MAX_CHARS="12000",
+        AGENT_SESSION_IDLE_TIMEOUT="1800", AGENT_SESSION_MAX_SESSIONS="256",
+    )
 nonebot.init(
     driver="~fastapi", command_start={"/"}, command_sep={"."},
     onebot_access_token=None, log_level="INFO" if mock_agent else "WARNING",
@@ -52,17 +67,37 @@ os.chdir(project_root)
 sys.path.insert(0, project_root)
 nonebot.get_driver().register_adapter(Adapter)
 nonebot.load_from_toml("pyproject.toml")
+os.chdir(workdir)
 if mock_agent:
     import asyncio
     from chatbot.agent.llm_client import LLMResponse, TokenUsage, ToolCall
 
     class MockLLM:
         def __init__(self, config):
+            assert config.enabled
+            assert config.api_key == "test-key"
+            assert config.base_url == "http://127.0.0.1:1/v1"
+            assert config.model == "mock"
             self.resume = asyncio.Event()
 
         async def chat(self, messages, tools):
             import json
-            task = messages[1]["content"]
+
+            current_user = max(i for i, message in enumerate(messages) if message["role"] == "user")
+            task = messages[current_user]["content"]
+            history = messages[1:current_user]
+            assert all(set(message) == {"role", "content"} for message in history)
+            assert [message["role"] for message in history] == ["user", "assistant"] * (len(history) // 2)
+            assert all(message["content"] != "ordinary-stage-c-marker" for message in history)
+
+            if task.startswith("remember "):
+                return LLMResponse("已记住。", (), "stop", None)
+            if task == "recall":
+                for user, assistant in reversed(list(zip(history[::2], history[1::2]))):
+                    if user["content"].startswith("remember "):
+                        assert assistant["content"] == "已记住。"
+                        return LLMResponse(user["content"].removeprefix("remember "), (), "stop", None)
+                return LLMResponse("当前没有代号。", (), "stop", None)
             if task == "hold":
                 logger.info("mock_turn_waiting")
                 await self.resume.wait()
@@ -70,10 +105,22 @@ if mock_agent:
             if task == "release":
                 self.resume.set()
                 return LLMResponse("独立会话完成", (), "stop", None)
-            if task not in ("private-marker", "multi", "reject-send"):
+            if task not in ("private-marker", "multi", "reject-send", "use-history-add"):
                 raise AssertionError("Unexpected task reached model")
-            receipts = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+            turn_messages = messages[current_user + 1:]
+            receipts = [json.loads(m["content"]) for m in turn_messages if m["role"] == "tool"]
             usage = TokenUsage(10, 5, 15)
+            if task == "use-history-add":
+                assert history == [
+                    {"role": "user", "content": "private-marker"},
+                    {"role": "assistant", "content": "579 [CQ:at,qq=123]"},
+                ]
+                if not receipts:
+                    previous_sum = int(history[-1]["content"].split()[0])
+                    call = ToolCall("a", "add", json.dumps({"a": previous_sum, "b": 1}))
+                    return LLMResponse(None, (call,), "tool_calls", usage, "hidden-reasoning")
+                assert turn_messages[0]["reasoning_content"] == "hidden-reasoning"
+                assert turn_messages[0]["tool_calls"][0]["id"] == turn_messages[1]["tool_call_id"] == "a"
             if not receipts:
                 return LLMResponse(None, (ToolCall("a", "add", '{"a":123,"b":456}'),), "tool_calls", usage, "hidden-reasoning")
             total = receipts[-1]["result"]["sum"]
@@ -163,6 +210,7 @@ async def test_help_lists_only_supported_commands(bot_client):
         "/猜拳 [石头|剪刀|布]", "/agent <任务内容>",
     }
     assert all(entries.values())
+    assert "/agent --reset" in entries["/agent <任务内容>"]
 
 
 async def test_time(bot_client):
@@ -219,8 +267,7 @@ def onebot_message_event(command, message_id, group_id, user_id=USER_ID):
     return event
 
 
-async def exchange_onebot(websocket, event):
-    await websocket.send(json.dumps(event, ensure_ascii=False))
+async def receive_onebot_reply(websocket, event):
     request = json.loads(await asyncio.wait_for(websocket.recv(), timeout=3))
     assert request["action"] == "send_msg"
     params = request["params"]
@@ -229,13 +276,22 @@ async def exchange_onebot(websocket, event):
     assert params.get("group_id") == event.get("group_id")
     segments = params["message"]
     assert segments and all(segment["type"] == "text" for segment in segments)
+    return request, "".join(segment["data"]["text"] for segment in segments)
 
+
+async def acknowledge_onebot(websocket, request, *, status="ok", message_id=100):
     await websocket.send(json.dumps({
-        "status": "ok", "retcode": 0,
-        "data": {"message_id": event["message_id"] + 100},
+        "status": status, "retcode": 0 if status == "ok" else 1404,
+        "data": {"message_id": message_id} if status == "ok" else None,
         "echo": request["echo"],
     }))
-    return "".join(segment["data"]["text"] for segment in segments)
+
+
+async def exchange_onebot(websocket, event):
+    await websocket.send(json.dumps(event, ensure_ascii=False))
+    request, reply = await receive_onebot_reply(websocket, event)
+    await acknowledge_onebot(websocket, request, message_id=event["message_id"] + 100)
+    return reply
 
 
 @pytest.mark.parametrize("group_id", [None, 20001], ids=["private", "group"])
@@ -629,3 +685,93 @@ async def test_agent_onebot_group_limit_and_private_isolation(agent_socket, agen
             "status": "ok", "retcode": 0, "data": {"message_id": 100}, "echo": send["echo"],
         }))
     assert replies == {"private": "独立会话完成", "group": "第一轮完成"}
+
+
+async def wait_for_agent_request_end(log_file, previous_length):
+    # After OneBot receives the reply, the app still needs to process the acknowledgement.
+    request_finished = r"agent_request turn_id=\w+ chat_type=\w+ reason=final_reply"
+    async with asyncio.timeout(3):
+        while not re.search(request_finished, log_file.read_text()[previous_length:]):
+            await asyncio.sleep(0.01)
+
+
+async def exchange_agent_turn(websocket, log_file, text, message_id, group, user):
+    previous_length = len(log_file.read_text())
+    reply = await exchange_onebot(websocket, onebot_message_event(f"/agent {text}", message_id, group, user))
+    await wait_for_agent_request_end(log_file, previous_length)
+    return reply
+
+
+async def test_agent_onebot_retains_history_after_ack_and_blocks_until_then(agent_socket, agent_server):
+    _, log_file = agent_server
+    user, group = USER_ID + 10, 21010
+    first = onebot_message_event("/agent remember 海盐苏打", 1, group, user)
+    previous_length = len(log_file.read_text())
+    await agent_socket.send(json.dumps(first))
+    request, reply = await receive_onebot_reply(agent_socket, first)
+    assert reply == "已记住。"
+
+    # The first reply is in flight. Keep the existing group admission rule and protect its history.
+    competing = onebot_message_event("/agent recall", 2, group, user + 1)
+    assert "正忙" in await exchange_onebot(agent_socket, competing)
+    reset = onebot_message_event("/agent --reset", 3, group, user)
+    assert "正忙" in await exchange_onebot(agent_socket, reset)
+    await acknowledge_onebot(agent_socket, request)
+    await wait_for_agent_request_end(log_file, previous_length)
+
+    ordinary = onebot_message_event("ordinary-stage-c-marker", 4, group, user)
+    await agent_socket.send(json.dumps(ordinary))
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(agent_socket.recv(), 0.15)
+
+    assert await exchange_agent_turn(agent_socket, log_file, "recall", 5, group, user) == "海盐苏打"
+    assert await exchange_agent_turn(agent_socket, log_file, "recall", 6, group, user + 1) == "当前没有代号。"
+    assert await exchange_agent_turn(agent_socket, log_file, "recall", 7, None, user) == "当前没有代号。"
+    log = log_file.read_text()
+    assert "ordinary-stage-c-marker" not in log
+    assert "海盐苏打" not in log
+
+
+@pytest.mark.parametrize("receipt_status", ["failed", "unconfirmed"])
+async def test_agent_onebot_unconfirmed_delivery_does_not_enter_history(agent_socket, agent_server, receipt_status):
+    _, log_file = agent_server
+    user = USER_ID + (20 if receipt_status == "failed" else 21)
+    event = onebot_message_event("/agent remember 失败回执代号", 1, None, user)
+    previous_length = len(log_file.read_text())
+    await agent_socket.send(json.dumps(event))
+    request, reply = await receive_onebot_reply(agent_socket, event)
+    assert reply == "已记住。"
+    if receipt_status == "failed":
+        await acknowledge_onebot(agent_socket, request, status="failed")
+    else:
+        await acknowledge_onebot(agent_socket, request, message_id=None)
+    await wait_for_agent_request_end(log_file, previous_length)
+    assert f"status={receipt_status}" in log_file.read_text()[previous_length:]
+    assert await exchange_agent_turn(agent_socket, log_file, "recall", 2, None, user) == "当前没有代号。"
+
+
+async def test_agent_onebot_reset_clears_only_current_user_and_chat(agent_socket, agent_server):
+    _, log_file = agent_server
+    user, group = USER_ID + 30, 21030
+    assert await exchange_agent_turn(agent_socket, log_file, "remember 甲", 1, group, user) == "已记住。"
+    assert await exchange_agent_turn(agent_socket, log_file, "remember 乙", 2, group, user + 1) == "已记住。"
+    assert await exchange_agent_turn(agent_socket, log_file, "remember 丙", 3, group + 1, user) == "已记住。"
+
+    previous_length = len(log_file.read_text())
+    for message_id in (4, 5):
+        reset = onebot_message_event("/agent --reset", message_id, group, user)
+        assert "清空" in await exchange_onebot(agent_socket, reset)
+    assert "agent_model " not in log_file.read_text()[previous_length:]
+
+    assert await exchange_agent_turn(agent_socket, log_file, "recall", 6, group, user) == "当前没有代号。"
+    assert await exchange_agent_turn(agent_socket, log_file, "recall", 7, group, user + 1) == "乙"
+    assert await exchange_agent_turn(agent_socket, log_file, "recall", 8, group + 1, user) == "丙"
+
+
+async def test_agent_onebot_reuses_tool_answer_without_previous_protocol_trace(agent_socket, agent_server):
+    _, log_file = agent_server
+    user = USER_ID + 40
+    first = await exchange_agent_turn(agent_socket, log_file, "private-marker", 1, None, user)
+    assert first == "579 [CQ:at,qq=123]"
+    continuation = await exchange_agent_turn(agent_socket, log_file, "use-history-add", 2, None, user)
+    assert continuation == "580 [CQ:at,qq=123]"

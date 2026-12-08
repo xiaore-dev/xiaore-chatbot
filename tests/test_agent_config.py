@@ -5,6 +5,7 @@ import pytest
 
 from chatbot.agent.config import AgentConfig
 from chatbot.agent.errors import LLMConfigurationError
+from chatbot.agent.session import SessionConfig
 
 
 @pytest.fixture
@@ -141,6 +142,65 @@ def test_environment_values_override_dotenv_without_changing_process_environment
     assert "AGENT_API_KEY" not in os.environ
 
 
+def test_project_dotenv_model_settings_are_selected_together(enabled_env, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "AGENT_ENABLED=true\n"
+        "AGENT_API_KEY=project-key\n"
+        "AGENT_BASE_URL=https://project.example.invalid/v1\n"
+        "AGENT_MODEL=project-model\n"
+        "AGENT_LLM_TIMEOUT=12\n"
+        "AGENT_LLM_MAX_RETRIES=2\n"
+        "AGENT_SESSION_MAX_TURNS=4\n",
+        encoding="utf-8",
+    )
+    inherited = {
+        **enabled_env,
+        "AGENT_ENABLED": "false",
+        "AGENT_API_KEY": "invalid shell key",
+        "AGENT_LLM_TIMEOUT": "99",
+        "AGENT_LLM_MAX_RETRIES": "9",
+        "AGENT_SESSION_MAX_TURNS": "6",
+    }
+
+    config = AgentConfig.from_env(inherited, env_file=env_file, prefer_file_model=True)
+
+    assert config == AgentConfig(
+        enabled=True, api_key="project-key", base_url="https://project.example.invalid/v1",
+        model="project-model", timeout=12, max_retries=2, session=SessionConfig(max_turns=6),
+    )
+
+
+@pytest.mark.parametrize("key", ["AGENT_API_KEY", "AGENT_BASE_URL", "AGENT_MODEL"])
+def test_incomplete_project_model_settings_do_not_use_shell_values(enabled_env, tmp_path, key):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "".join(f"{name}={value}\n" for name, value in enabled_env.items() if name != key),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(LLMConfigurationError, match=key):
+        AgentConfig.from_env(enabled_env, env_file=env_file, prefer_file_model=True)
+
+
+def test_project_dotenv_can_explicitly_disable_shell_agent(enabled_env, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("AGENT_ENABLED=false\n", encoding="utf-8")
+
+    assert AgentConfig.from_env(enabled_env, env_file=env_file, prefer_file_model=True) == AgentConfig()
+
+
+def test_environment_only_model_settings_when_dotenv_has_no_enable_flag(enabled_env, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("AGENT_MODEL=project-model\nAGENT_SESSION_MAX_TURNS=4\n", encoding="utf-8")
+
+    config = AgentConfig.from_env(enabled_env, env_file=env_file, prefer_file_model=True)
+
+    assert config.enabled
+    assert config.model == enabled_env["AGENT_MODEL"]
+    assert config.session.max_turns == 4
+
+
 def test_invalid_dotenv_encoding_uses_a_safe_configuration_error(tmp_path):
     env_file = tmp_path / "invalid.env"
     env_file.write_bytes(b"AGENT_API_KEY=fake-key\xff\n")
@@ -163,3 +223,34 @@ def test_configuration_representations_and_diagnostics_redact_credentials(enable
     assert key not in repr(error.value)
     assert error.value.__context__ is None
     assert key not in caplog.text
+
+
+def test_session_settings_env_overrides_dotenv(enabled_env, tmp_path):
+    assert AgentConfig.from_env(enabled_env, env_file=None).session == SessionConfig()
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "AGENT_SESSION_MAX_TURNS=4\n"
+        "AGENT_SESSION_MAX_CHARS=5700\n"
+        "AGENT_SESSION_IDLE_TIMEOUT=2.5\n"
+        "AGENT_SESSION_MAX_SESSIONS=17\n",
+        encoding="utf-8",
+    )
+    config = AgentConfig.from_env(
+        {**enabled_env, "AGENT_SESSION_MAX_TURNS": "6"}, env_file=env_file,
+    )
+    assert config.session == SessionConfig(max_turns=6, max_chars=5700, idle_timeout=2.5, max_sessions=17)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("MAX_TURNS", "0"),
+    ("MAX_CHARS", "1.5"),
+    ("IDLE_TIMEOUT", "nan"),
+    ("IDLE_TIMEOUT", "inf"),
+    ("IDLE_TIMEOUT", "-0.1"),
+    ("MAX_SESSIONS", "invalid"),
+])
+def test_invalid_session_settings_report_only_the_setting_name(enabled_env, key, value):
+    name = f"AGENT_SESSION_{key}"
+    with pytest.raises(LLMConfigurationError, match=name) as error:
+        AgentConfig.from_env({**enabled_env, name: value}, env_file=None)
+    assert error.value.__context__ is None

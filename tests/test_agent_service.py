@@ -7,13 +7,14 @@ import pytest
 
 from chatbot.agent.budget import TurnBudget
 from chatbot.agent.llm_client import LLMResponse, TokenUsage, ToolCall
-from chatbot.agent.service import AgentRequest, AgentService, SessionKey
+from chatbot.agent.service import AgentRequest, AgentService
+from chatbot.agent.session import SessionConfig, SessionKey, SessionManager
 from chatbot.agent.tool_registry import ToolArguments, ToolRegistry
 from chatbot.agent.tools import QQ_TOOLS, build_qq_registry
 
 
 pytestmark = pytest.mark.asyncio
-SESSION = SessionKey("bot-a", "private", 42)
+SESSION = SessionKey("qq", "bot-a", "private", 42, 42)
 
 
 def final(text="完成"):
@@ -125,7 +126,7 @@ async def test_global_limit_session_namespaces_and_history_isolation():
 
     llm = client(chat)
     service = AgentService(llm, build_qq_registry())
-    sessions = [SESSION, SessionKey("bot-a", "group", 42), SessionKey("bot-b", "private", 42)]
+    sessions = [SESSION, SessionKey("qq", "bot-a", "group", 42, 42), SessionKey("qq", "bot-b", "private", 42, 42)]
     async with asyncio.TaskGroup() as turns:
         tasks = []
         for index, session in enumerate(sessions):
@@ -133,7 +134,7 @@ async def test_global_limit_session_namespaces_and_history_isolation():
             assert await asyncio.wait_for(reached.get(), 1) == str(index)
             if index == 0:
                 assert (await service.run(AgentRequest(SESSION, "busy session"))).reason == "busy"
-        assert (await service.run(AgentRequest(SessionKey("bot-b", "group", 42), "busy global"))).reason == "busy"
+        assert (await service.run(AgentRequest(SessionKey("qq", "bot-b", "group", 42, 42), "busy global"))).reason == "busy"
         assert llm.chat.await_count == 3
         resume.set()
     assert [task.result().text for task in tasks] == ["0", "1", "2"]
@@ -178,5 +179,149 @@ async def test_inflight_request_releases_resources(end, caplog):
     reply = await service.run(AgentRequest(SESSION, "fresh"))
     assert reply.reason == ("closing" if end == "shutdown" else "final_reply")
     await service.aclose()
+    await service.aclose()
+    llm.aclose.assert_awaited_once()
+
+
+async def test_confirmed_turns_replay_only_the_final_displayed_text():
+    llm = client([
+        LLMResponse(None, (ToolCall("one", "add", '{"a":1,"b":2}'),), "tool_calls", None, "hidden"),
+        final("  结果：3  "),
+        call("add", '{"a":3,"b":4}'),
+        final("结果：7"),
+    ])
+    ack = AsyncMock(return_value=True)
+    service = AgentService(llm, build_qq_registry())
+    await service.run(AgentRequest(SESSION, "计算 1+2"), deliver=ack)
+    await service.run(AgentRequest(SESSION, "再加 4"), deliver=ack)
+    assert ack.await_count == 2
+
+    first_react = llm.chat.await_args_list[1].args[0]
+    assert first_react[-2]["reasoning_content"] == "hidden"
+    assert first_react[-1]["tool_call_id"] == "one"
+    assert json.loads(first_react[-1]["content"])["result"] == {"sum": 3}
+
+    next_start = llm.chat.await_args_list[2].args[0]
+    assert next_start[0] == first_react[0]
+    assert next_start[1:] == [
+        {"role": "user", "content": "计算 1+2"},
+        {"role": "assistant", "content": "结果：3"},
+        {"role": "user", "content": "再加 4"},
+    ]
+    next_react = llm.chat.await_args_list[3].args[0]
+    assert next_react[:-2] == next_start
+    assert json.loads(next_react[-1]["content"])["result"] == {"sum": 7}
+    await service.aclose()
+
+
+@pytest.mark.parametrize("outcome", [False, None, RuntimeError("private delivery error")])
+async def test_delivery_failure_preserves_confirmed_history(outcome, caplog):
+    llm = client([final("已确认"), final("投递未确认"), final("下一次")])
+    service = AgentService(llm, build_qq_registry())
+    good = AsyncMock(return_value=True)
+    broken = (
+        AsyncMock(side_effect=outcome) if isinstance(outcome, Exception)
+        else AsyncMock(return_value=outcome)
+    )
+    await service.run(AgentRequest(SESSION, "最初任务"), deliver=good)
+    request = AgentRequest(SESSION, "失败任务")
+    with caplog.at_level(logging.INFO, logger="chatbot.agent"):
+        await service.run(request, deliver=broken)
+    broken.assert_awaited_once()
+    assert f"agent_history turn_id={request.turn_id} status=delivery_unconfirmed" in caplog.text
+    assert all(text not in caplog.text for text in ("失败任务", "投递未确认", "private delivery error"))
+    await service.run(AgentRequest(SESSION, "再次任务"), deliver=good)
+    assert llm.chat.await_args.args[0][1:] == [
+        {"role": "user", "content": "最初任务"},
+        {"role": "assistant", "content": "已确认"},
+        {"role": "user", "content": "再次任务"},
+    ]
+    await service.aclose()
+
+
+@pytest.mark.parametrize(("responses", "budget", "reason"), [
+    ([RuntimeError(), final()], TurnBudget(), "model_error"),
+    ([TimeoutError(), final()], TurnBudget(), "model_timeout"),
+    ([call("add", '{"a":1,"b":2}'), final()], TurnBudget(max_model_calls=1), "model_budget"),
+    ([call("add", "{}"), final(), final()], TurnBudget(), "tool_failed"),
+])
+async def test_delivered_error_reply_is_never_replayed(responses, budget, reason):
+    llm = client(responses)
+    service = AgentService(llm, build_qq_registry(), budget=budget)
+    ack = AsyncMock(return_value=True)
+    assert (await service.run(AgentRequest(SESSION, "失败轮"), deliver=ack)).reason == reason
+    assert (await service.run(AgentRequest(SESSION, "后续轮"), deliver=ack)).reason == "final_reply"
+    assert ack.await_count == 2
+    assert llm.chat.await_args.args[0][1:] == [{"role": "user", "content": "后续轮"}]
+    await service.aclose()
+
+
+async def test_reservation_includes_delivery_and_reset_only_clears_calling_user():
+    group_owner = SessionKey("qq", "bot", "group", 42, 100)
+    group_other = SessionKey("qq", "bot", "group", 42, 101)
+    llm = client([final("另一个人"), final("回执在途"), final("追问结果")])
+    service = AgentService(llm, build_qq_registry())
+    await service.run(AgentRequest(group_other, "另一个人的上下文"), deliver=AsyncMock(return_value=True))
+    sending = asyncio.Event()
+    confirmed = asyncio.Event()
+
+    async def hold_reply(_reply):
+        sending.set()
+        await confirmed.wait()
+        return True
+
+    async with asyncio.TaskGroup() as tasks:
+        pending = tasks.create_task(service.run(AgentRequest(group_owner, "等待回执"), deliver=hold_reply))
+        await asyncio.wait_for(sending.wait(), 1)
+        busy_send = AsyncMock(return_value=True)
+        assert (await service.run(AgentRequest(group_other, "同群任务"), deliver=busy_send)).reason == "busy"
+        busy_send.assert_awaited_once()
+        assert service.reset(AgentRequest(group_owner, "--reset")).reason == "busy"
+        assert service.reset(AgentRequest(group_other, "--reset")).reason == "session_reset"
+        assert llm.chat.await_count == 2
+        confirmed.set()
+    assert pending.result().reason == "final_reply"
+
+    await service.run(AgentRequest(group_other, "清空后的任务"))
+    assert llm.chat.await_args.args[0][1:] == [{"role": "user", "content": "清空后的任务"}]
+    assert service.reset(AgentRequest(group_owner, "--reset")).reason == "session_reset"
+    await service.aclose()
+
+
+@pytest.mark.parametrize("end", ["cancel", "shutdown"])
+async def test_cancel_during_delivery_releases_lease_without_committing(end, caplog):
+    sending = asyncio.Event()
+    sender_stopped = asyncio.Event()
+
+    async def hold_reply(_reply):
+        sending.set()
+        try:
+            await asyncio.Future()
+        finally:
+            sender_stopped.set()
+
+    manager = SessionManager(SessionConfig(max_sessions=1))
+    llm = client([final("在途回执"), final()])
+    service = AgentService(llm, build_qq_registry(), sessions=manager)
+    request = AgentRequest(SESSION, "等待投递")
+    with caplog.at_level(logging.INFO, logger="chatbot.agent"):
+        task = asyncio.create_task(service.run(request, deliver=hold_reply))
+        await asyncio.wait_for(sending.wait(), 1)
+        other = AgentRequest(SessionKey("qq", "bot-b", "private", 42, 42), "其他会话")
+        assert (await service.run(other)).reason == "session_capacity"
+        if end == "shutdown":
+            await service.aclose()
+        else:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+
+    assert sender_stopped.is_set()
+    assert f"agent_history turn_id={request.turn_id} status=cancelled" in caplog.text
+    snapshot = manager.acquire(SESSION, turn_id="verify-after-cancellation")
+    assert snapshot.turns == ()
+    manager.release(SESSION, turn_id="verify-after-cancellation")
+    if end == "cancel":
+        assert (await service.run(other)).reason == "final_reply"
     await service.aclose()
     llm.aclose.assert_awaited_once()

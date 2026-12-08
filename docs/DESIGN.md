@@ -24,7 +24,7 @@ Stage A 的五个娱乐插件和 Stage B 的猜拳插件由 `plugins/` 自动加
 | `moyu.py` | 通过插件文件位置定位 `resources/moyu.json`。驱动启动时加载四个类别的 52 条语录，验证条数、字段、唯一性和内容后保存为不可变集合。资源错误会使启动失败并报告原因。 |
 | `rps.py` | 清理参数首尾空白并校验单个手势。合法手势触发一次标准库随机抽样，随机函数只接收固定的三种手势，不依赖玩家出拳。规则函数按双方手势判定胜、负或平，格式化函数据此渲染双方手势和结果。该指令在私聊和群聊均即时结算。 |
 
-`plugins/agent.py` 提供显式 `/agent` 命令。它使用与娱乐指令一致的 Matcher 优先级、阻断及参数空白规则，将纯文本任务交给平台无关的 Agent Service，并向原始会话发送纯文本回复。[Agent Stage B 设计](DESIGN_AGENT.md#agent-stage-b-qq-接入)
+`plugins/agent.py` 提供显式 `/agent` 命令。它使用与娱乐指令一致的 Matcher 优先级、阻断及参数空白规则，将纯文本任务交给平台无关的 Agent Service，并向原始会话发送纯文本回复。v0.0.3 的短期会话按发起人隔离，桥接端确认投递后保存正常完成的对话轮次。`/agent --reset` 清空发起人的当前会话。[Agent Stage C 设计](DESIGN_AGENT.md#agent-stage-c-会话管理) · [真实 QQ 验收](TEST_PLAN.md#agent-stage-c-真实-qq-人工验收)
 
 娱乐功能仅使用当前消息、本地时间、随机逻辑和静态语录，无需持久化。测试使用固定日期或可控的随机来源验证规则，并通过独立进程验证真实的本地 WebSocket 收发。
 
@@ -46,7 +46,7 @@ Stage A 的五个娱乐插件和 Stage B 的猜拳插件由 `plugins/` 自动加
 
 ## Stage C～F 设计规划
 
-游戏 Stage C～F 暂停。Agent 的模型客户端、工具注册、执行循环、预算及 QQ 接入在 Agent 文档中维护。[Agent 技术设计](DESIGN_AGENT.md)
+游戏 Stage C～F 暂停。Agent 的模型客户端、工具注册、执行循环、预算、QQ 接入及短期会话在 Agent 文档中维护。[Agent 技术设计](DESIGN_AGENT.md)
 
 - Stage C 计划在独立的 `game_engine` 包中使用 `(bot_id, chat_type, group_id, user_id)` 管理内存会话。会话操作需原子化，同一键最多一个进行中的游戏。用单调时钟实现惰性过期，限制会话总量，合法操作才刷新活跃时间。状态更新在发起网络调用前完成。
 - Stage C 计划为模拟客户端添加固定身份模式。固定身份复用收件人 ID，同一身份下的 API 请求会持续接收、确认并显示。`echo` 仍用于匹配 OneBot API 请求和回执。原有独立身份模式仍按收件人区分轮次并确认迟到回复。
