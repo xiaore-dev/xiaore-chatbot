@@ -1,6 +1,6 @@
 # xiaore-chatbot
 
-个人 QQ 聊天机器人，支持基础指令、娱乐指令、单局猜拳和 `/agent`。已发布的 v0.0.3 完成 Agent Stage C，真实 QQ 人工验收由用户实际操作确认 20/20 项通过。v0.0.4 的 D1 至 D5.3 功能已开发完成，现处于封版审查。用户已确认真实 QQ 群聊 @ 无响应问题解决，基础功能、Agent、群聊感知及消息攒批体验正常。Shadow 和 Active 的逐项真实验收与 MiniMax 社交质量评估仍待补录。社交功能默认关闭。[v0.0.3 版本说明](docs/RELEASE_v0.0.3.md) · [开发进度](docs/PROGRESS.md) · [封版验收记录](docs/TEST_PLAN.md#v004-social-policy-封版审查)
+个人 QQ 聊天机器人，支持基础指令、娱乐指令、单局猜拳和 `/agent`。v0.0.4 完成 D1 至 D5.3 Social Policy，涵盖群消息感知、上下文、自然唤醒、攒批和社交决策。用户已批准发布，Git 发布由用户手动完成。社交模式默认关闭（`off`）。[v0.0.4 版本说明](docs/RELEASE_v0.0.4.md) · [开发进度](docs/PROGRESS.md) · [封版验收记录](docs/TEST_PLAN.md#v004-social-policy-封版审查)
 
 ## 技术架构
 
@@ -313,6 +313,8 @@ PY
 若模型完成一次加法调用后给出正确的最终回复，应看到 `agent_tool` 对应的 `status=ok`，运行状态为 `completed`，`model_calls=2`、`tool_calls=1`，最终回复为 `579`。
 
 ## 真实 QQ 联调状态
+
+v0.0.4 封版时，用户确认真实 QQ 群聊 @ 无响应问题已解决，基础功能、Agent、群聊感知及消息攒批体验正常。Shadow 和 Active 的逐项真实 QQ 验收，以及 MiniMax 社交分类和回复质量评估仍待验证。[v0.0.4 封版验收记录](docs/TEST_PLAN.md#v004-social-policy-封版审查)
 
 v0.0.3 的真实 QQ 验收由用户实际操作确认 **20/20 项通过**。连续对话 3/3、跨请求工具调用 4/4、会话隔离 3/3、会话清空 3/3、稳定性 7/7。[v0.0.3 真实 QQ 验收记录](docs/TEST_PLAN.md#agent-stage-c-真实-qq-人工验收)
 

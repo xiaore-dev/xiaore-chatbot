@@ -4,7 +4,7 @@
 
 现有 QQ 机器人已实现游戏 Stage A 的五条娱乐指令及 Stage B 的单局猜拳。游戏 Stage C～F 暂停。Agent Stage A、B、C 均已完成并由用户确认验收通过。Stage A 交付 LLM 客户端、工具注册、执行循环和预算。Stage B 交付 QQ 接入及业务工具。v0.0.3 的 Stage C 交付短期会话管理。[原游戏需求](PRD_v0.0.2.md)
 
-长期方向是以手写 Agent 核心逐步加入社交感知、行为决策、持续记忆和工具执行。v0.0.4 当前开发范围到 Agent Stage D5.3。
+长期方向是以手写 Agent 核心逐步加入社交感知、行为决策、持续记忆和工具执行。v0.0.4 的发布范围截止 Agent Stage D5.3。[版本说明](RELEASE_v0.0.4.md)
 
 ## Agent Stage A ReAct Core
 
