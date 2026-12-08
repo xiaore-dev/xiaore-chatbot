@@ -2,18 +2,18 @@
 
 ## 背景与本次边界
 
-xiaore-chatbot 的项目目录为 `~/projects/chatbot`。当前封版基线为 v0.0.1，已有 QQ 私聊服务端联调、基础指令和本地 OneBot 模拟客户端。封版时 43 项自动化测试通过，包括 26 项单元测试和 17 项集成测试。以实际 Git 状态、配置和测试结果为准。[GitHub 仓库](https://github.com/xiaore-dev/xiaore-chatbot)
+xiaore-chatbot 的项目目录为 `~/projects/chatbot`。本轮开发的历史基线为 v0.0.1，已有 QQ 私聊服务端联调、基础指令和本地 OneBot 模拟客户端。v0.0.1 封版时 43 项自动化测试通过，包括 26 项单元测试和 17 项集成测试。以实际 Git 状态、配置和测试结果为准。[GitHub 仓库](https://github.com/xiaore-dev/xiaore-chatbot)
 
 目标运行环境为 Arch Linux 和 Python 3.12。项目使用 uv、nb-cli、NoneBot2、OneBot V11 Adapter、FastAPI、LLBot、WebSocket 和 pytest。
 
-Stage A 已实现，用户确认五条娱乐指令在真实 QQ 上体验正常。Stage B 石头剪刀布已通过锁定依赖的全量回归，等待真实 QQ 人工验收。本版本的八条新增指令均需支持私聊和群聊。
+Stage A 已实现，用户确认五条娱乐指令在真实 QQ 上体验正常。Stage B 石头剪刀布已完成，原有功能补充验收由用户实际操作确认通过。
 
-当前开发优先级已转为 ReAct Agent。游戏 Stage C～F 暂停，以下需求保留供恢复开发时使用。[Agent 需求](PRD_AGENT.md)
+v0.0.2 封版包含下表已实现的娱乐功能，以及已通过验收的 Agent Stage A、B。游戏 Stage C～F 暂停，以下需求保留供恢复开发时使用。[Agent 需求](PRD_AGENT.md)
 
 | 阶段 | 指令或交付 | 状态 |
 | --- | --- | --- |
 | A | `/luck`、`/dice`、`/coin`、`/choose`、`/moyu` | 已实现，用户确认真实 QQ 功能体验正常 |
-| B | `/猜拳` | 已实现，真实 QQ 待人工验收 |
+| B | `/猜拳` | 已实现，已纳入真实 QQ 原有功能补充验收 |
 | C | 内存游戏会话及固定身份模拟客户端 | 待开发 |
 | D | `/猜数字` | 待开发 |
 | E | `/成语接龙` | 待开发 |

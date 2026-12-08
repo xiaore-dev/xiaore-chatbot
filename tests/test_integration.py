@@ -36,17 +36,56 @@ import sys
 
 import nonebot
 import uvicorn
+from nonebot.log import logger
 from nonebot.adapters.onebot.v11 import Adapter
 
+mock_agent = len(sys.argv) > 2
+os.environ["AGENT_ENABLED"] = "true" if mock_agent else "false"
+if mock_agent:
+    os.environ.update(AGENT_API_KEY="test-key", AGENT_BASE_URL="http://127.0.0.1:1/v1", AGENT_MODEL="mock")
 nonebot.init(
     driver="~fastapi", command_start={"/"}, command_sep={"."},
-    onebot_access_token=None, log_level="WARNING",
+    onebot_access_token=None, log_level="INFO" if mock_agent else "WARNING",
 )
 project_root = sys.argv[1]
 os.chdir(project_root)
 sys.path.insert(0, project_root)
 nonebot.get_driver().register_adapter(Adapter)
 nonebot.load_from_toml("pyproject.toml")
+if mock_agent:
+    import asyncio
+    from chatbot.agent.llm_client import LLMResponse, TokenUsage, ToolCall
+
+    class MockLLM:
+        def __init__(self, config):
+            self.resume = asyncio.Event()
+
+        async def chat(self, messages, tools):
+            import json
+            task = messages[1]["content"]
+            if task == "hold":
+                logger.info("mock_turn_waiting")
+                await self.resume.wait()
+                return LLMResponse("第一轮完成", (), "stop", None)
+            if task == "release":
+                self.resume.set()
+                return LLMResponse("独立会话完成", (), "stop", None)
+            if task not in ("private-marker", "multi", "reject-send"):
+                raise AssertionError("Unexpected task reached model")
+            receipts = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+            usage = TokenUsage(10, 5, 15)
+            if not receipts:
+                return LLMResponse(None, (ToolCall("a", "add", '{"a":123,"b":456}'),), "tool_calls", usage, "hidden-reasoning")
+            total = receipts[-1]["result"]["sum"]
+            if task == "multi" and len(receipts) == 1:
+                return LLMResponse(None, (ToolCall("b", "add", json.dumps({"a": total, "b": 789})),), "tool_calls", usage)
+            return LLMResponse(f"{total} [CQ:at,qq=123]", (), "stop", usage)
+
+        async def aclose(self):
+            pass
+
+    sys.modules["plugins.agent"].OpenAICompatibleClient = MockLLM
+    logger.add(sys.argv[2], level="INFO", format="{message}", diagnose=False)
 uvicorn.run(nonebot.get_asgi(), host="127.0.0.1", port=0)
 """
 
@@ -67,11 +106,11 @@ async def wait_for_server_url(process):
     raise RuntimeError("NoneBot 测试服务提前退出\n" + "".join(startup_log))
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def server_url():
+@asynccontextmanager
+async def run_test_server(*arguments):
     with TemporaryDirectory(prefix="chatbot-nonebot-") as workdir:
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", "-c", SERVER_SCRIPT, str(PROJECT_ROOT),
+            sys.executable, "-u", "-c", SERVER_SCRIPT, str(PROJECT_ROOT), *arguments,
             cwd=workdir,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -89,6 +128,12 @@ async def server_url():
                     process.kill()
                 await process.communicate()
                 raise RuntimeError("NoneBot 测试服务未能在 5 秒内关闭") from None
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def server_url():
+    async with run_test_server() as url:
+        yield url
 
 
 @pytest_asyncio.fixture(loop_scope="module")
@@ -110,12 +155,12 @@ async def test_hello(bot_client):
 async def test_help_lists_only_supported_commands(bot_client):
     reply = await bot_client.exchange("/help")
     command_lines = reply.splitlines()[1:]
-    assert len(command_lines) == 11
+    assert len(command_lines) == 12
     entries = dict(line.split(" - ", 1) for line in command_lines)
     assert set(entries) == {
         "/hello", "/help", "/time", "/echo <内容>", "/status",
         "/luck", "/dice [NdM]", "/coin", "/choose <选项>", "/moyu",
-        "/猜拳 [石头|剪刀|布]",
+        "/猜拳 [石头|剪刀|布]", "/agent <任务内容>",
     }
     assert all(entries.values())
 
@@ -470,3 +515,117 @@ async def test_cli_interrupt_restores_terminal(server_url):
     finally:
         os.close(master_fd)
         os.close(slave_fd)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def agent_server(tmp_path_factory):
+    log = tmp_path_factory.mktemp("mock-agent") / "agent.log"
+    async with run_test_server(str(log)) as url:
+        yield url, log
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def agent_socket(agent_server):
+    url, _ = agent_server
+    async with connect(
+        url, additional_headers={"X-Self-ID": str(BOT_ID), "X-Client-Role": "Universal"},
+        proxy=None, open_timeout=3, close_timeout=3,
+    ) as websocket:
+        yield websocket
+
+
+async def test_agent_disabled_keeps_fixed_commands_available(bot_client):
+    assert "未启用" in await bot_client.exchange("/agent 计算 1+2")
+    assert_time_format(await bot_client.exchange("/time"))
+
+
+@pytest.mark.parametrize(("task", "group", "total"), [
+    ("private-marker", None, 579), ("multi", 20001, 1368),
+])
+async def test_agent_onebot_tool_round_trip(agent_socket, agent_server, task, group, total):
+    _, log_file = agent_server
+    reply = await exchange_onebot(agent_socket, onebot_message_event(f"/agent {task}", 1, group))
+    assert reply == f"{total} [CQ:at,qq=123]"
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(agent_socket.recv(), 0.15)
+    log = log_file.read_text()
+    reason = re.findall(r"agent_reply turn_id=(\w+) chat_type=\w+ reason=final_reply", log)[-1]
+    assert f"agent_tool turn_id={reason} attempt=1 tool=add status=ok" in log
+    if group:
+        assert f"agent_tool turn_id={reason} attempt=2 tool=add status=ok" in log
+    assert "TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)" in log
+    assert re.search(rf"agent_delivery turn_id={reason} chat_type=\w+ status=ok", log)
+    assert all(marker not in log for marker in ("private-marker", "hidden-reasoning", "test-key", "/agent multi"))
+
+
+@pytest.mark.parametrize("group", [None, 20001], ids=["private", "group"])
+async def test_agent_onebot_usage_and_filtering(agent_socket, agent_server, group):
+    for message_id, (command, user) in enumerate([
+        ("ordinary-private-text-marker", USER_ID), ("agent private-marker", USER_ID),
+        ("/agentish", USER_ID), ("/agent.private-marker", USER_ID), ("/agent private-marker", BOT_ID),
+    ], 1):
+        await agent_socket.send(json.dumps(onebot_message_event(command, message_id, group, user)))
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(agent_socket.recv(), 0.3)
+    for command in ("/agent", "/agent   "):
+        assert "用法：/agent" in await exchange_onebot(agent_socket, onebot_message_event(command, 6, group))
+    mixed = onebot_message_event("/agent private-marker", 7, group)
+    mixed["message"].append({"type": "face", "data": {"id": "14"}})
+    assert "用法：/agent" in await exchange_onebot(agent_socket, mixed)
+    assert "2000" in await exchange_onebot(agent_socket, onebot_message_event("/agent " + "长" * 2001, 8, group))
+    assert "ordinary-private-text-marker" not in agent_server[1].read_text()
+
+
+async def test_agent_onebot_send_failure_is_not_retried(agent_socket, agent_server):
+    await agent_socket.send(json.dumps(onebot_message_event("/agent reject-send", 1, None)))
+    request = json.loads(await asyncio.wait_for(agent_socket.recv(), 3))
+    assert request["action"] == "send_msg"
+    await agent_socket.send(json.dumps({
+        "status": "failed", "retcode": 1404, "echo": request["echo"], "message": "adapter-private-error",
+    }))
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(agent_socket.recv(), 0.3)
+    log = agent_server[1].read_text()
+    turn_id = re.findall(r"agent_reply turn_id=(\w+) chat_type=private reason=final_reply", log)[-1]
+    assert f"agent_delivery turn_id={turn_id} chat_type=private status=failed" in log
+    assert log.count(f"agent_model turn_id={turn_id} ") == 2
+    assert "adapter-private-error" not in log
+    assert_time_format(await exchange_onebot(agent_socket, onebot_message_event("/time", 2, None)))
+
+
+async def test_agent_mock_cli_private_reply(agent_server):
+    url, _ = agent_server
+    async with run_mock_client(url, "/agent private-marker") as process:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), 5)
+    assert process.returncode == 0, stderr.decode()
+    assert "579 [CQ:at,qq=123]" in stdout.decode()
+
+
+async def test_agent_onebot_group_limit_and_private_isolation(agent_socket, agent_server):
+    log_file = agent_server[1]
+    group = 20001
+    hold = onebot_message_event("/agent hold", 1, group)
+    await agent_socket.send(json.dumps(hold))
+    async with asyncio.timeout(2):
+        while "mock_turn_waiting" not in log_file.read_text():
+            await asyncio.sleep(0.01)
+
+    busy = onebot_message_event("/agent release", 2, group, user_id=USER_ID + 1)
+    assert "正忙" in await exchange_onebot(agent_socket, busy)
+    # Same sender's fixed command and a private Agent turn both run while the group turn is waiting.
+    assert_time_format(await exchange_onebot(agent_socket, onebot_message_event("/time", 3, group)))
+
+    private = onebot_message_event("/agent release", 4, None)
+    await agent_socket.send(json.dumps(private))
+    replies = {}
+    for _ in range(2):
+        send = json.loads(await asyncio.wait_for(agent_socket.recv(), 3))
+        assert send["action"] == "send_msg"
+        params = send["params"]
+        assert params["user_id"] == USER_ID
+        assert params.get("group_id") == (group if params["message_type"] == "group" else None)
+        replies[params["message_type"]] = params["message"][0]["data"]["text"]
+        await agent_socket.send(json.dumps({
+            "status": "ok", "retcode": 0, "data": {"message_id": 100}, "echo": send["echo"],
+        }))
+    assert replies == {"private": "独立会话完成", "group": "第一轮完成"}

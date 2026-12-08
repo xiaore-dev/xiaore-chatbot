@@ -8,6 +8,11 @@ from .tool_registry import ToolArguments, ToolRegistry
 
 
 class AddArguments(ToolArguments):
+    a: int
+    b: int
+
+
+class BoundedAddArguments(AddArguments):
     a: int = Field(ge=-10**12, le=10**12)
     b: int = Field(ge=-10**12, le=10**12)
 
@@ -26,9 +31,9 @@ class DiceArguments(ToolArguments):
 
 
 class ChoiceArguments(ToolArguments):
-    options: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]] = (
-        Field(min_length=2, max_length=20)
-    )
+    options: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+    ] = Field(min_length=2, max_length=20)
 
     @field_validator("options")
     @classmethod
@@ -60,7 +65,7 @@ QQ_TOOLS = frozenset({"add", "get_current_time", "roll_dice", "flip_coin", "rand
 
 def build_qq_registry() -> ToolRegistry:
     registry = ToolRegistry(max_arguments_chars=4096, max_result_chars=1024)
-    register_add_tool(registry)
+    registry.register("add", "Add two integers and return their sum.", BoundedAddArguments, _add)
     registry.register("get_current_time", "Read the server's local time.", ToolArguments, _time)
     registry.register("roll_dice", "Roll dice and return each roll and the total.", DiceArguments, _dice)
     registry.register("flip_coin", "Flip one fair coin.", ToolArguments, _coin)

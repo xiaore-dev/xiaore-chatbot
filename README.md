@@ -1,6 +1,6 @@
 # xiaore-chatbot
 
-个人 QQ 聊天机器人。当前工作区实现了五条基础指令、Stage A 的五条娱乐指令和 Stage B 的单局猜拳，项目版本为 `0.0.1`。用户确认 Stage A 的五条娱乐指令在真实 QQ 上体验正常。猜拳已通过本地 OneBot V11 私聊和群聊自动化测试，真实 QQ 收发待人工验收。
+个人 QQ 聊天机器人。v0.0.2 包含五条基础指令、五条娱乐指令、单局猜拳和 `/agent`。Agent Stage A 和 Stage B 均已完成，用户实际操作确认真实 QQ 人工验收 21/21 项通过。
 
 ## 技术架构
 
@@ -10,7 +10,7 @@
 OneBot 11 模拟客户端 ──────┘                          ⇅
                                            NoneBot2 Matcher / Handler
                                                       ⇅
-                                            基础、娱乐及猜拳插件
+                                            基础、娱乐、猜拳及 Agent 插件
 ```
 
 NoneBot2 使用 FastAPI 驱动和 Uvicorn 监听。模拟客户端发送私聊事件，收到 `send_msg` 请求后显示回复，并返回带相同 `echo` 的 API 回执。
@@ -47,7 +47,7 @@ uv run --locked nb run
 | 指令 | 用途 |
 | --- | --- |
 | `/hello` | 返回固定问候 |
-| `/help` | 显示当前支持的十一条指令 |
+| `/help` | 显示当前支持的十二条指令 |
 | `/time` | 显示服务器本机时间，格式为 `当前时间：YYYY-MM-DD HH:MM:SS` |
 | `/echo 内容` | 复读纯文本。缺少内容时显示用法 |
 | `/status` | 显示运行状态、本机时间和启动以来的整秒数 |
@@ -98,11 +98,26 @@ uv run --locked python tests/mock_onebot.py --interactive --timeout 1
 uv run --locked pytest -v
 ```
 
-pytest 覆盖基础指令、模拟客户端、游戏 Stage A 和 Stage B 的业务规则及协议收发，以及 Agent Stage A 的模型客户端和 ReAct 核心。机器人集成测试自行启动和清理 NoneBot2 服务，使用系统分配的临时环回端口。Agent 专项测试使用模型替身和内存传输。
+pytest 覆盖基础指令、模拟客户端、游戏 Stage A 和 Stage B 的业务规则及协议收发，以及 Agent 的模型客户端、ReAct 核心、请求服务和 QQ 插件。机器人集成测试自行启动和清理 NoneBot2 服务，使用系统分配的临时环回端口。Agent 专项测试使用模型替身和内存传输。
+
+## Agent Stage B QQ 使用
+
+从项目根目录运行机器人。按下方 MiniMax 示例配置本地 `.env`，将 `AGENT_ENABLED` 设为 `true`，然后执行 `uv run --locked nb run`。Agent 默认关闭，固定指令可直接使用。
+
+在与机器人的私聊或群聊发送 `/agent 掷 2 颗六面骰，列出点数和总和`，或发送 `/agent 从火锅、烧烤、外卖中随机选一个`。空发 `/agent` 会显示用法。任务支持最多 2000 个字符的纯文本，发送给模型的 QQ 消息仅限本条指令的任务正文。每个机器人账号下的每个私聊、每个群同一时间接收一个 Agent 推理请求，进程内最多同时处理三个，超限立即提示忙碌。固定指令继续走原有插件。
+
+收到「Agent 当前未启用或配置不可用」时，查看启动日志中的 `agent_startup`。启动终端已导出的 `AGENT_*` 会覆盖 `.env`。如果终端曾用于其他模型供应商，请在本地 `.env` 中一并设置启用开关、密钥、地址和模型，并用以下命令启动。真实凭据环境使用 `LOG_LEVEL=INFO`，因为 NoneBot 的 DEBUG 启动日志会输出完整配置。
+
+```sh
+env -u AGENT_ENABLED -u AGENT_API_KEY -u AGENT_BASE_URL -u AGENT_MODEL \
+  LOG_LEVEL=INFO uv run --locked nb run
+```
+
+用户已在真实 QQ 核对私聊、群聊、工具执行日志和手机端回复。[Agent Stage B 验收](docs/TEST_PLAN.md#agent-stage-b-真实-qq-人工验收)
 
 ## Agent Stage A 配置与验收
 
-当前开发独立的 ReAct Agent，游戏 Stage C～F 暂停。Agent Stage A 提供可注入客户端、工具注册与执行、预算限制和结构化结果。可在 Python 中用内置加法工具验证闭环。模型配置来自环境变量或项目根目录的 `.env`，`AGENT_ENABLED` 默认关闭，机器人启动无需模型配置。[配置模板](.env.example) · [Agent 需求](docs/PRD_AGENT.md) · [Agent 技术设计](docs/DESIGN_AGENT.md)
+游戏 Stage C～F 暂停。已通过技术验收的 Agent Stage A 提供可注入客户端、工具注册与执行、预算限制和结构化结果。可在 Python 中用内置加法工具验证闭环。模型配置来自环境变量或项目根目录的 `.env`，`AGENT_ENABLED` 默认关闭，机器人启动无需模型配置。[配置模板](.env.example) · [Agent 需求](docs/PRD_AGENT.md) · [Agent 技术设计](docs/DESIGN_AGENT.md)
 
 先运行离线专项测试。
 
@@ -171,11 +186,7 @@ PY
 
 ## 真实 QQ 联调状态
 
-- 用户已确认 LLBot Auth Token 人工审核通过，真实 QQ 登录成功。
-- 据已有服务端联调记录，LLBot 已连上 NoneBot2 的反向 WebSocket，真实 QQ 私聊事件已到达，`/hello` 和 `/time` 完成了 Matcher、Handler 与 `send_msg` API 调用。
-- 手机 QQ 是否实际显示这两条回复仍待用户确认。`/help`、`/echo` 和 `/status` 已纳入本地自动化测试，真实 QQ 私聊验收待记录。
-- 用户反馈 `/luck`、`/dice`、`/coin`、`/choose`、`/moyu` 在真实 QQ 上的功能体验正常。
-- `/猜拳` 的真实 QQ 私聊和群聊待人工验收。[猜拳验收步骤](docs/TEST_PLAN.md#stage-b-本地人工验收)
+用户实际操作确认真实 QQ 验收 **21/21 项通过**。指令路由 4/4、Agent 核心能力 3/3、业务工具 4/4、并发与隔离 3/3、原有功能补充验收 7/7。同群并发保护、群聊与私聊隔离及终端日志均已核验。[真实 QQ 验收记录](docs/TEST_PLAN.md#agent-stage-b-真实-qq-人工验收)
 
 ## 当前限制
 
