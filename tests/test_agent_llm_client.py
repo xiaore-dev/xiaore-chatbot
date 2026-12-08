@@ -24,6 +24,8 @@ from chatbot.agent.errors import (
     LLMTimeoutError,
 )
 from chatbot.agent.llm_client import LLMResponse, OpenAICompatibleClient, TokenUsage, ToolCall
+from chatbot.social_context import SocialContext
+from chatbot.social_reply import REPLY_MAX_OUTPUT_TOKENS, ReplyStatus, SocialReplyGenerator
 
 
 pytestmark = pytest.mark.asyncio
@@ -67,7 +69,7 @@ def function_call(call_id="call_1", name="roll_dice", arguments=' { "count": 2 }
 
 
 @asynccontextmanager
-async def mock_client(config, handler, *, default_headers=None):
+async def mock_client(config, handler, *, default_headers=None, classification_max_tokens=None):
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     async with AsyncOpenAI(
         api_key="original-sdk-key",
@@ -77,7 +79,7 @@ async def mock_client(config, handler, *, default_headers=None):
         default_headers=default_headers,
         http_client=http_client,
     ) as sdk:
-        client = OpenAICompatibleClient(config, sdk_client=sdk)
+        client = OpenAICompatibleClient(config, sdk_client=sdk, classification_max_tokens=classification_max_tokens)
         try:
             yield client
         finally:
@@ -443,3 +445,79 @@ async def test_disabled_configuration_does_not_construct_sdk(monkeypatch):
 
     with pytest.raises(LLMConfigurationError):
         OpenAICompatibleClient(AgentConfig())
+
+
+@pytest.mark.parametrize("status", [429, 500])
+async def test_classification_transport_has_zero_retries_and_no_tools(agent_config, status):
+    requests = []
+
+    def transport(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(status, json={"error": {"message": SERVICE_DETAIL}})
+
+    messages = [{"role": "system", "content": "classify"}, {"role": "user", "content": USER_TEXT}]
+    async with mock_client(replace(agent_config, max_retries=3), transport, classification_max_tokens=256) as client:
+        with pytest.raises(LLMRateLimitError if status == 429 else LLMServerError):
+            await client.chat(messages)
+        with pytest.raises(LLMRequestError):
+            await client.chat(messages, [{"type": "function"}])
+    assert requests == [{"model": agent_config.model, "messages": messages, "max_tokens": 256}]
+
+
+@pytest.mark.parametrize("legacy_call", [False, True])
+async def test_classification_transport_discards_reasoning_and_rejects_legacy_function(agent_config, legacy_call):
+    content = '{"action":"silent","reason":"uncertain"}'
+    message = {"role": "assistant", "content": content, "reasoning_content": SERVICE_DETAIL}
+    if legacy_call:
+        message["function_call"] = {"name": "add", "arguments": "{}"}
+
+    async with mock_client(
+        agent_config, lambda request: httpx.Response(200, json=completion(message)), classification_max_tokens=256,
+    ) as client:
+        if legacy_call:
+            with pytest.raises(LLMResponseError):
+                await client.chat([{"role": "user", "content": USER_TEXT}])
+        else:
+            response = await client.chat([{"role": "user", "content": USER_TEXT}])
+            assert response.content == content and response.reasoning_content is None
+
+
+@pytest.mark.parametrize(("result_kind", "expected"), [
+    ("text", ReplyStatus.SEND),
+    ("audio", ReplyStatus.INVALID_OUTPUT),
+    ("legacy_call", ReplyStatus.INVALID_OUTPUT),
+    ("extra_choice", ReplyStatus.INVALID_OUTPUT),
+    ("retryable_error", ReplyStatus.MODEL_ERROR),
+])
+async def test_reply_generation_transport_is_capped_toolless_and_never_retries(agent_config, result_kind, expected):
+    requests = []
+    text = "在终端运行 pwd。"
+
+    def transport(request):
+        requests.append(json.loads(request.content))
+        if result_kind == "retryable_error":
+            return httpx.Response(500, json={"error": {"message": SERVICE_DETAIL}})
+        message = {"role": "assistant", "content": json.dumps({"action": "send", "text": text})}
+        if result_kind == "audio":
+            message["audio"] = {"id": "audio_1", "data": "YQ==", "transcript": "hi", "expires_at": 1700000000}
+        if result_kind == "legacy_call":
+            message["function_call"] = {"name": "lookup", "arguments": "{}"}
+        response = completion(message)
+        if result_kind == "extra_choice":
+            response["choices"].append({**response["choices"][0], "index": 1})
+        return httpx.Response(200, json=response)
+
+    payload = json.dumps({"candidate": {"text": USER_TEXT}, "background": []})
+    context = SocialContext(payload, 1, 1, len(USER_TEXT), len(payload.encode()))
+    async with mock_client(
+        replace(agent_config, max_retries=3), transport, classification_max_tokens=REPLY_MAX_OUTPUT_TOKENS,
+    ) as client:
+        result = await SocialReplyGenerator(client, max_reply_chars=300, timeout_seconds=8).generate(
+            context, remaining_seconds=12,
+        )
+    assert result.status is expected and result.model_calls == 1
+    assert result.text == (text if expected is ReplyStatus.SEND else None)
+    [request] = requests
+    assert request.keys() == {"model", "messages", "max_tokens"}
+    assert request["max_tokens"] == REPLY_MAX_OUTPUT_TOKENS
+    assert request["messages"][1] == {"role": "user", "content": context.payload}

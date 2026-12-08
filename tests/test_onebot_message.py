@@ -3,7 +3,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment, PrivateMessageEvent
 
-from chatbot.onebot_message import looks_like_command, normalize_onebot_message
+from chatbot.onebot_message import looks_like_command, mentions_current_bot, normalize_onebot_message
 from chatbot.perception import NormalizedMessage
 
 
@@ -28,6 +28,28 @@ def build_event(segments, *, private=False):
 
 def text(content):
     return {"type": "text", "data": {"text": content}}
+
+
+@pytest.mark.parametrize(("segment", "expected"), [
+    ({"type": "at", "data": {"qq": "1234567"}}, True),
+    ({"type": "at", "data": {"qq": 1234567}}, True),
+    ({"type": "at", "data": {"qq": "99999"}}, False),
+    ({"type": "at", "data": {"qq": "all"}}, False),
+    (text("[CQ:at,qq=1234567]"), False),
+])
+def test_group_command_mention_uses_original_segments_after_onebot_preprocessing(segment, expected):
+    event = build_event([segment, text(" /agent hello")])
+    event.message = Message("/agent hello")
+    assert mentions_current_bot(event, "1234567") is expected
+    assert not mentions_current_bot(event, "99999")
+
+
+def test_adjacent_quote_mention_does_not_count_as_a_separate_mention():
+    reply = {"type": "reply", "data": {"id": "99"}}
+    mention = {"type": "at", "data": {"qq": "1234567"}}
+    body = text("帮我计算")
+    assert not mentions_current_bot(build_event([reply, mention, body]), "1234567")
+    assert mentions_current_bot(build_event([reply, mention, body, mention]), "1234567")
 
 
 def test_normalize_group_preserves_original_onebot_segments():

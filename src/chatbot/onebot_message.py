@@ -37,6 +37,54 @@ def _segment_text(segment: MessageSegment) -> str:
     return ""
 
 
+def _mention_target(segment: MessageSegment) -> str | None:
+    if segment.type != "at" or not isinstance(segment.data, dict):
+        return None
+    target = segment.data.get("qq")
+    if target == "all":
+        return "all"
+    target_id = _segment_id(target)
+    return str(target_id) if target_id is not None and target_id > 0 else None
+
+
+def describe_mention_segments(message: Message, bot_id: str) -> str:
+    """Summarize packet structure without including any received strings or IDs."""
+    kinds = []
+    for segment in message[:24]:
+        kind = segment.type if segment.type in _SEGMENT_TYPES else "unknown"
+        if kind == "at":
+            target = _mention_target(segment)
+            raw_target = segment.data.get("qq") if isinstance(segment.data, dict) else None
+            value_type = {str: "str", int: "int", type(None): "missing"}.get(type(raw_target), "other")
+            match = "self" if target == bot_id else "all" if target == "all" else "other" if target else "invalid"
+            kind = f"at:{match}:{value_type}"
+        kinds.append(kind)
+    if len(message) > 24:
+        kinds.append("more")
+    return ",".join(kinds) or "empty"
+
+
+def mentions_current_bot(event: GroupMessageEvent, bot_id: str) -> bool:
+    if str(event.self_id) != bot_id:
+        return False
+    follows_reply = False
+    for segment in event.original_message:
+        # OneBot treats an adjacent @ as the reply's sender mention.
+        if not follows_reply and _mention_target(segment) == bot_id:
+            return True
+        follows_reply = segment.type == "reply"
+    return False
+
+
+def exceeds_text_limit(event: OneBotMessageEvent, max_chars: int) -> bool:
+    remaining = max_chars
+    for segment in event.original_message:
+        remaining -= len(_segment_text(segment))
+        if remaining < 0:
+            return True
+    return False
+
+
 def looks_like_command(
     event: OneBotMessageEvent, *, prefixes: Collection[str], nicknames: Collection[str] = (),
 ) -> bool:
@@ -98,13 +146,8 @@ def normalize_onebot_message(
             part = _segment_text(segment)[:remaining]
             text_parts.append(part)
             remaining -= len(part)
-        elif kind == "at" and isinstance(segment.data, dict):
-            target = segment.data.get("qq")
-            target_id = _segment_id(target)
-            if target == "all":
-                mentions["all"] = None
-            elif target_id is not None and target_id > 0:
-                mentions[str(target_id)] = None
+        elif kind == "at" and (target := _mention_target(segment)) is not None:
+            mentions[target] = None
         elif kind == "reply" and reply_to is None and isinstance(segment.data, dict):
             reply_to = _segment_id(segment.data.get("id"))
 

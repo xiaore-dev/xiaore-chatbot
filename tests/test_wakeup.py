@@ -115,26 +115,29 @@ def test_wakeup_mentions_use_only_the_structured_current_bot_target(
 
 
 @pytest.mark.parametrize("source", ["agent", "wakeup"])
-def test_wakeup_accepts_only_live_same_group_confirmations(message, key, source):
+def test_mention_carries_only_live_same_group_confirmations(message, key, source):
     clock = FakeClock()
     registry = BotMessageRegistry(ttl=2, clock=clock)
     assert registry.register(key, -99, source=source, text="confirmed-private-body", turn_id="t1")
     policy = WakeupPolicy()
     quoted = replace(message, reply_to=-99)
+    assert policy.evaluate(quoted, registry).source == "none"
+    assert policy.evaluate(quoted, registry).reason == "mention_required"
 
-    decision = policy.evaluate(quoted, registry)
-    assert decision.source == "reply_to_bot"
+    mentioned = replace(quoted, mentions=(message.bot_id,))
+    decision = policy.evaluate(mentioned, registry)
+    assert decision.source == "mention"
     assert decision.reference is registry.lookup(key, -99)
     assert decision.reference.source == source
     assert "confirmed-private-body" not in repr(decision)
     for changes in ({"platform": "alternate"}, {"bot_id": "12345"}, {"chat_id": 888}, {"reply_to": 999}):
-        rejected = policy.evaluate(replace(quoted, **changes), registry)
-        assert rejected.source == "none"
-        assert rejected.reason == "untrusted_reply"
-        assert rejected.reference is None
+        other = replace(mentioned, **changes)
+        without_reference = policy.evaluate(replace(other, mentions=(other.bot_id,)), registry)
+        assert without_reference.source == "mention"
+        assert without_reference.reference is None
 
     clock.now = 2
-    assert policy.evaluate(quoted, registry).source == "none"
+    assert policy.evaluate(mentioned, registry).reference is None
 
 
 def test_wakeup_policy_selects_one_match_and_respects_mode_switches(message, key):
@@ -145,7 +148,7 @@ def test_wakeup_policy_selects_one_match_and_respects_mode_switches(message, key
     preferred = WakeupPolicy().evaluate(both, registry)
     assert preferred.source == "mention"
     assert preferred.reference is registry.lookup(key, 789)
-    assert WakeupPolicy(mention=False).evaluate(both, registry).source == "reply_to_bot"
+    assert WakeupPolicy(mention=False).evaluate(both, registry).source == "none"
     assert WakeupPolicy(reply=False).evaluate(both, registry).source == "mention"
     assert WakeupPolicy(reply=False).evaluate(both, registry).reference is None
     assert WakeupPolicy(mention=False, reply=False).evaluate(both, registry).source == "none"
@@ -156,8 +159,10 @@ def test_wakeup_policy_selects_one_match_and_respects_mode_switches(message, key
 def test_quote_of_current_message_id_is_not_a_trusted_reference(message, key):
     registry = BotMessageRegistry()
     registry.register(key, message.message_id, source="agent", text="confirmed", turn_id="t1")
-    decision = WakeupPolicy().evaluate(replace(message, reply_to=message.message_id), registry)
-    assert decision.source == "none"
+    decision = WakeupPolicy().evaluate(
+        replace(message, reply_to=message.message_id, mentions=(message.bot_id,)), registry,
+    )
+    assert decision.source == "mention"
     assert decision.reference is None
 
 

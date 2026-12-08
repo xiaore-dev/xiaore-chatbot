@@ -21,7 +21,7 @@ _DEFAULT_MAX_ENTRIES = 4096
 MAX_BOT_REPLY_CHARS = 500
 
 type BotMessageSource = Literal["agent", "wakeup"]
-type WakeupSource = Literal["mention", "reply_to_bot", "none"]
+type WakeupSource = Literal["mention", "none"]
 type BotMessageEventKind = Literal["registered", "duplicate", "collision", "expired", "evicted", "cleared"]
 type _BotMessageIdentity = tuple[GroupKey, int]
 
@@ -231,17 +231,13 @@ class WakeupPolicy:
             return WakeupDecision("none", "self_message")
 
         mentioned = message.bot_id != "all" and message.bot_id in message.mentions
+        if not mentioned:
+            return WakeupDecision("none", "mention_required" if message.reply_to is not None else "no_trigger")
+        if not self.mention:
+            return WakeupDecision("none", "mention_disabled")
+
         reference = None
         if self.reply and message.reply_to is not None and message.reply_to != message.message_id:
             key = GroupKey(message.platform, message.bot_id, message.chat_id)
             reference = registry.lookup(key, message.reply_to)
-
-        if self.mention and mentioned:
-            return WakeupDecision("mention", "matched", reference)
-        if reference is not None:
-            return WakeupDecision("reply_to_bot", "matched", reference)
-        if message.reply_to is not None:
-            return WakeupDecision("none", "untrusted_reply" if self.reply else "reply_disabled")
-        if mentioned:
-            return WakeupDecision("none", "mention_disabled")
-        return WakeupDecision("none", "no_trigger")
+        return WakeupDecision("mention", "matched", reference)

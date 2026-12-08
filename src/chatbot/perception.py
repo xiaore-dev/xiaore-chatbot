@@ -64,7 +64,7 @@ def load_social_settings(
     *,
     env_file: str | PathLike[str] | None = ".env",
 ) -> dict[str, str | None]:
-    """Load both social stages from a consistent configuration snapshot."""
+    """Load social stages from a consistent configuration snapshot."""
     file_values = _read_env_file(env_file) if env_file is not None else {}
     values = {name: value for name, value in file_values.items() if name.startswith("SOCIAL_")}
     if "SOCIAL_ENABLED" in values:
@@ -72,10 +72,18 @@ def load_social_settings(
     inherited = process_environ if environ is None else environ
     context_from_file = "SOCIAL_CONTEXT_ENABLED" in values
     wakeup_from_file = "SOCIAL_WAKEUP_ENABLED" in values
+    buffer_from_file = "SOCIAL_BUFFER_ENABLED" in values
+    gate_from_file = "SOCIAL_GATE_ENABLED" in values
+    decision_from_file = "SOCIAL_DECISION_MODE" in values
+    active_from_file = decision_from_file or "SOCIAL_ACTIVE_GROUP_ALLOWLIST" in values
     values.update({
         name: value for name, value in inherited.items()
         if name.startswith("SOCIAL_") and not (context_from_file and name.startswith("SOCIAL_CONTEXT_"))
         and not (wakeup_from_file and name.startswith(("SOCIAL_WAKEUP_", "SOCIAL_BOT_MESSAGE_")))
+        and not (buffer_from_file and name.startswith("SOCIAL_BUFFER_"))
+        and not (gate_from_file and name.startswith("SOCIAL_GATE_"))
+        and not (decision_from_file and name.startswith("SOCIAL_DECISION_"))
+        and not (active_from_file and name.startswith("SOCIAL_ACTIVE_"))
     })
     return values
 

@@ -1,0 +1,39 @@
+[
+  {
+    "id": "brief-help",
+    "background": [],
+    "candidate": {"order": 1, "member": 1, "text": "谁能帮我看看，Linux 终端里怎么显示当前目录？"},
+    "decision": {"action": "respond", "reason": "unanswered_open_request"},
+    "generated": {"action": "send", "text": "在终端输入 pwd 并回车，就能显示当前目录的完整路径。"},
+    "expected_generation": "send",
+    "expected_delivery": "delivery_ok"
+  },
+  {
+    "id": "generator-abstains",
+    "background": [],
+    "candidate": {"order": 1, "member": 1, "text": "谁能告诉我北岸图书馆的临时闭馆是哪一天？"},
+    "decision": {"action": "respond", "reason": "unanswered_open_request"},
+    "generated": {"action": "silent"},
+    "expected_generation": "silent",
+    "expected_delivery": null
+  },
+  {
+    "id": "new-answer-after-snapshot",
+    "background": [],
+    "candidate": {"order": 1, "member": 1, "text": "有没有人知道终端里怎么查看当前目录？"},
+    "decision": {"action": "respond", "reason": "unanswered_open_request"},
+    "generated": {"action": "send", "text": "输入 pwd 并回车即可。"},
+    "arrived_during_generation": {"order": 2, "member": 2, "text": "用 pwd 就能看当前目录。"},
+    "expected_generation": "send",
+    "expected_delivery": "stale_context"
+  },
+  {
+    "id": "reject-cq-output",
+    "background": [],
+    "candidate": {"order": 1, "member": 1, "text": "谁能帮我看看群公告在哪里？"},
+    "decision": {"action": "respond", "reason": "unanswered_open_request"},
+    "generated": {"action": "send", "text": "[CQ:at,qq=all] 点开群设置查看群公告。"},
+    "expected_generation": "invalid_output",
+    "expected_delivery": null
+  }
+]

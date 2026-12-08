@@ -24,13 +24,21 @@ Stage A 的五个娱乐插件和 Stage B 的猜拳插件由 `plugins/` 自动加
 | `moyu.py` | 通过插件文件位置定位 `resources/moyu.json`。驱动启动时加载四个类别的 52 条语录，验证条数、字段、唯一性和内容后保存为不可变集合。资源错误会使启动失败并报告原因。 |
 | `rps.py` | 清理参数首尾空白并校验单个手势。合法手势触发一次标准库随机抽样，随机函数只接收固定的三种手势，不依赖玩家出拳。规则函数按双方手势判定胜、负或平，格式化函数据此渲染双方手势和结果。该指令在私聊和群聊均即时结算。 |
 
-`plugins/agent.py` 提供显式 `/agent` 命令。它使用与娱乐指令一致的 Matcher 优先级、阻断及参数空白规则，将纯文本任务交给平台无关的 Agent Service，并向原始会话发送纯文本回复。v0.0.3 的短期会话按发起人隔离，桥接端确认投递后保存正常完成的对话轮次。`/agent --reset` 清空发起人的当前会话。[Agent Stage C 设计](DESIGN_AGENT.md#agent-stage-c-会话管理) · [真实 QQ 验收](TEST_PLAN.md#agent-stage-c-真实-qq-人工验收)
+`plugins/agent.py` 提供显式 `/agent` 命令。它使用与娱乐指令一致的 Matcher 优先级、阻断及参数空白规则，将纯文本任务交给平台无关的 Agent Service，并向原始会话发送纯文本回复。当前版本要求群里的模型任务包含结构化 @ 当前机器人。空参数帮助、`/agent --reset` 和固定指令保持原有无模型处理。v0.0.3 的短期会话按发起人隔离，桥接端确认投递后保存正常完成的对话轮次。[Agent Stage C 设计](DESIGN_AGENT.md#agent-stage-c-会话管理) · [真实 QQ 验收](TEST_PLAN.md#agent-stage-c-真实-qq-人工验收)
 
 `plugins/social.py` 的 D1 群消息感知使用优先级 `20` 和 `block=False`。优先级 `10` 的固定指令和 `/agent` 继续走原有路径。`chatbot.onebot.Adapter` 继承 OneBot V11 的连接与事件解析，允许群里的普通引用消息直接进入 NoneBot 分发，因此无需查找引用原文。[D1 设计](DESIGN_AGENT.md#agent-stage-d1-消息感知)
 
 D2 从同一个感知 handler 获取 D1 已接受的 `NormalizedMessage`。启用时，handler 将授权群的消息交给平台无关的群上下文管理器，在内存追加和清理窗口。[D2 设计](DESIGN_AGENT.md#agent-stage-d2-群聊上下文)
 
-D3 继续使用该感知 handler。在 D2 追加成功且通过独立外部传输授权后，平台无关的唤醒策略才可把结构化 @ 或可信引用送入与 `/agent` 共用的 Agent Service。群聊普通事件仍读取 `original_message`，普通引用沿用 D1 跳过 `get_msg` 的处理。OneBot V11 WebSocket 回执经 `status=ok`、整数 `retcode=0` 与整数 `message_id` 校验后用于登记。显式命令的优先级与模型上下文沿用原有路径。[D3 设计](DESIGN_AGENT.md#agent-stage-d3-自然唤醒)
+D3 继续使用该感知 handler。在 D2 追加成功且通过独立外部传输授权后，平台无关的唤醒策略才可把结构化 @ 携带的任务送入与 `/agent` 共用的 Agent Service。可信引用只为已经匹配 @ 的请求提供上下文。群聊事件的 @ 检查读取 `original_message`，普通引用沿用 D1 跳过 `get_msg` 的处理。OneBot V11 WebSocket 回执经 `status=ok`、整数 `retcode=0` 与整数 `message_id` 校验后用于登记。显式命令的优先级与模型上下文沿用原有路径。[D3 设计](DESIGN_AGENT.md#agent-stage-d3-自然唤醒)
+
+D4 默认关闭。启用后，同一个感知 handler 把通过 D1、D2 与群传输授权的消息交给待处理任务管理器。平台和群身份、发起人及结构化 @ 共同限定收集窗口。窗口到期或触及容量时，调度器冻结批次及同群快照，复核授权和引用后调用原有 Agent Service。等待阶段不占推理名额。显式命令直接进入原路径，有效命令可取消当前发起人尚未执行的批次。关闭时取消定时器并等待派发任务结束。[D4 设计](DESIGN_AGENT.md#agent-stage-d4-消息攒批)
+
+D5.1 默认关闭。同一个感知 handler 在 D2 写入成功后保留 D3、D4 的任务优先级，仅在 D1 感知名单和 D5.1 候选评估名单都允许时交给 `SocialGate`。门控读取群上下文修订号与任务占用状态，在本地按句式、冷却和滚动额度筛选。门控记录脱敏结果并返回候选。过期状态沿用群上下文清理周期回收。[D5.1 设计](DESIGN_AGENT.md#agent-stage-d51-社交候选门控)
+
+D5.2 默认关闭。启用影子模式后，插件将 D5.1 准入候选交给独立的 `ShadowRuntime`，通过单独的传输名单及同群快照构造分类请求。OneBot Adapter 在分派明确 @ 或命令前通知影子运行时，原有指令继续沿已有路径执行。影子结果只写脱敏日志。[D5.2 设计](DESIGN_AGENT.md#agent-stage-d52-影子社交决策)
+
+D5.3 的 `active` 模式沿用 D5.1 候选入口和 D5.2 社交资源。独立主动许可通过后，等待短观察窗口，使用同一份同群快照完成分类和可选的回复生成。插件构造一段 OneBot 群文本，在适配器进入发送传输前复核同群任务状态、许可、快照、期限及额度。明确任务保有独立的三个 Agent 名额和原有路由。[D5.3 设计](DESIGN_AGENT.md#agent-stage-d53-主动社交)
 
 娱乐功能仅使用当前消息、本地时间、随机逻辑和静态语录，无需持久化。测试使用固定日期或可控的随机来源验证规则，并通过独立进程验证真实的本地 WebSocket 收发。
 

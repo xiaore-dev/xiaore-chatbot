@@ -13,6 +13,7 @@ from openai import (
     APIStatusError,
     APITimeoutError,
     AsyncOpenAI,
+    DefaultAsyncHttpxClient,
     OpenAIError,
 )
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolUnionParam
@@ -101,10 +102,14 @@ class LLMClient(Protocol):
 class OpenAICompatibleClient:
     """Own the SDK client by default, or borrow an injected client's transport."""
 
-    def __init__(self, config: AgentConfig, *, sdk_client: AsyncOpenAI | None = None) -> None:
+    def __init__(
+        self, config: AgentConfig, *, sdk_client: AsyncOpenAI | None = None,
+        classification_max_tokens: int | None = None,
+    ) -> None:
         if not config.enabled:
             raise LLMConfigurationError("Agent 未启用。")
 
+        self._classification_max_tokens = classification_max_tokens
         self._model = config.model
         self._timeout = config.timeout
         self._owns_sdk = sdk_client is None
@@ -113,12 +118,16 @@ class OpenAICompatibleClient:
             logging.getLogger(logger_name).addFilter(_allow_sdk_log)
 
         factory = AsyncOpenAI if sdk_client is None else sdk_client.with_options
+        transport = {}
+        if classification_max_tokens is not None and sdk_client is None:
+            transport["http_client"] = DefaultAsyncHttpxClient(follow_redirects=False)
         try:
             self._sdk = factory(
                 api_key=config.api_key,
                 base_url=config.base_url,
                 timeout=config.timeout,
-                max_retries=config.max_retries,
+                max_retries=config.max_retries if classification_max_tokens is None else 0,
+                **transport,
                 # The SDK also reads OPENAI_CUSTOM_HEADERS. Agent auth takes precedence.
                 default_headers={"Authorization": f"Bearer {config.api_key}"},
             )
@@ -136,6 +145,10 @@ class OpenAICompatibleClient:
 
         request_messages = cast(list[ChatCompletionMessageParam], deepcopy(messages))
         kwargs = {}
+        if self._classification_max_tokens is not None:
+            if tools:
+                raise LLMRequestError("分类请求不允许工具。")
+            kwargs["max_tokens"] = self._classification_max_tokens
         if tools:
             kwargs["tools"] = cast(list[ChatCompletionToolUnionParam], deepcopy(tools))
         token = _sdk_request_active.set(True)
@@ -151,7 +164,7 @@ class OpenAICompatibleClient:
         except OpenAIError as sdk_error:
             error = _translate_error(sdk_error)
         else:
-            return _parse_response(response)
+            return _parse_response(response, classification=self._classification_max_tokens is not None)
         finally:
             _sdk_request_active.reset(token)
 
@@ -166,7 +179,7 @@ class OpenAICompatibleClient:
             await self._sdk.close()
 
 
-def _parse_response(response: object) -> LLMResponse:
+def _parse_response(response: object, *, classification: bool = False) -> LLMResponse:
     choices = getattr(response, "choices", None)
     if not isinstance(choices, list) or not choices:
         raise LLMResponseError("模型响应缺少可用的 choices。")
@@ -176,6 +189,11 @@ def _parse_response(response: object) -> LLMResponse:
     if getattr(message, "role", None) != "assistant":
         raise LLMResponseError("模型响应缺少有效的 assistant 消息。")
 
+    if classification and (
+        len(choices) != 1 or getattr(message, "function_call", None) is not None
+        or getattr(message, "audio", None) is not None
+    ):
+        raise LLMResponseError("受限模型响应包含额外选择、函数调用或音频。")
     content = getattr(message, "content", None)
     if content is not None and not isinstance(content, str):
         raise LLMResponseError("模型响应的 content 类型无效。")
@@ -195,7 +213,7 @@ def _parse_response(response: object) -> LLMResponse:
         tool_calls=tool_calls,
         finish_reason=finish_reason,
         usage=_parse_usage(getattr(response, "usage", None)),
-        reasoning_content=reasoning_content if isinstance(reasoning_content, str) else None,
+        reasoning_content=reasoning_content if not classification and isinstance(reasoning_content, str) else None,
     )
 
 

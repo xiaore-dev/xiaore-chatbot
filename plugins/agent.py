@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Literal
 
 from nonebot import get_driver, on_command
@@ -16,14 +17,20 @@ from chatbot.agent.service import AgentReply, AgentRequest, AgentService, Delive
 from chatbot.agent.session import SessionKey, SessionManager
 from chatbot.agent.tools import build_qq_registry
 from chatbot.group_context import GroupKey
-from chatbot.onebot import ConfirmedMessageData
+from chatbot.onebot import Adapter, ConfirmedMessageData
+from chatbot.onebot_message import mentions_current_bot
 from chatbot.wakeup import BotMessageRegistry
 
 
-USAGE = "用法：/agent <任务内容>，例如 /agent 掷 2 颗六面骰。仅支持纯文本任务。\n/agent --reset 清空当前会话。"
+USAGE = (
+    "用法：/agent <任务内容>，例如 /agent 掷 2 颗六面骰。仅支持纯文本任务。\n"
+    "群聊中先 @机器人，再输入 /agent <任务内容>。\n"
+    "/agent --reset 清空当前会话。"
+)
 _service: AgentService | None = None
 _reply_registry: BotMessageRegistry | None = None
 _reply_groups: frozenset[int] = frozenset()
+_cancel_pending: Callable[[SessionKey], None] | None = None
 _log_bridge = LoguruHandler()
 _core_log = logging.getLogger("chatbot.agent")
 
@@ -106,6 +113,11 @@ def set_reply_registry(registry: BotMessageRegistry | None, groups: frozenset[in
     _reply_registry, _reply_groups = registry, groups
 
 
+def set_pending_turn_canceller(callback: Callable[[SessionKey], None] | None) -> None:
+    global _cancel_pending
+    _cancel_pending = callback
+
+
 async def deliver(
     bot: Bot, event: MessageEvent, request: AgentRequest, reply: AgentReply, *,
     verify_receipt: bool = False,
@@ -114,7 +126,10 @@ async def deliver(
     logger.info("agent_reply turn_id={} chat_type={} reason={}", request.turn_id, chat_type, reply.reason)
     delivery = "cancelled"
     try:
-        receipt = await bot.send(event, MessageSegment.text(reply.text))
+        if verify_receipt and isinstance(bot.adapter, Adapter):
+            receipt = await bot.adapter.send_agent_text(bot, event, reply.text)
+        else:
+            receipt = await bot.send(event, MessageSegment.text(reply.text))
         confirmed = isinstance(receipt, dict) and type(receipt.get("message_id")) is int
         if verify_receipt:
             confirmed = confirmed and isinstance(receipt, ConfirmedMessageData)
@@ -140,13 +155,12 @@ async def run_agent_request(
         registry is not None and isinstance(event, GroupMessageEvent)
         and event.group_id in _reply_groups and str(event.self_id) == bot.self_id
     )
-    verify_receipt = register or source == "wakeup"
     delivery_started = False
 
     async def send_reply(reply: AgentReply) -> bool | DeliveryReceipt:
         nonlocal delivery_started
         delivery_started = True
-        return await deliver(bot, event, request, reply, verify_receipt=verify_receipt)
+        return await deliver(bot, event, request, reply, verify_receipt=True)
 
     def remember_reply(reply: AgentReply, receipt: DeliveryReceipt) -> None:
         if registry is not None and _reply_registry is registry:
@@ -173,6 +187,8 @@ async def run_agent_request(
 async def handle_agent(bot: Bot, event: MessageEvent, args: Message = CommandArg()) -> None:
     task = args.extract_plain_text().strip()
     group = isinstance(event, GroupMessageEvent)
+    if group and task and task != "--reset" and not mentions_current_bot(event, bot.self_id):
+        return
     session = SessionKey(
         platform="qq", bot_id=bot.self_id, chat_type="group" if group else "private",
         chat_id=event.group_id if group else event.user_id, user_id=event.user_id,
@@ -185,10 +201,13 @@ async def handle_agent(bot: Bot, event: MessageEvent, args: Message = CommandArg
         reply = AgentReply("task_too_long", f"Agent 任务请控制在 {MAX_TASK_CHARS} 字以内。")
     elif service is None:
         reply = AgentReply("unavailable", "Agent 当前未启用或配置不可用。")
-    elif task == "--reset":
-        reply = service.reset(request)
     else:
-        await run_agent_request(bot, event, service, request)
-        return
+        if group and _cancel_pending is not None:
+            _cancel_pending(session)
+        if task == "--reset":
+            reply = service.reset(request)
+        else:
+            await run_agent_request(bot, event, service, request)
+            return
 
     await deliver(bot, event, request, reply)

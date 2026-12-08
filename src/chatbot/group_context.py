@@ -255,6 +255,11 @@ class GroupContextManager:
             key, tuple(entry.message for entry in history.messages.values()), history.revision,
         )
 
+    def revision(self, key: GroupKey) -> int | None:
+        """Read the retained revision without copying messages or changing LRU order."""
+        history = self._groups.get(key)
+        return history.revision if history is not None else None
+
     def prune(self) -> None:
         self._prune(self._clock())
 

@@ -100,6 +100,20 @@ def test_group_identity_separates_platform_bot_and_chat(other_group):
     assert store.snapshot(other_group).messages == (other,)
 
 
+def test_reading_retained_revision_does_not_change_lru_order():
+    store = manager(max_groups=2)
+    second = GroupKey("qq", "100", 102)
+    third = GroupKey("qq", "100", 103)
+    assert store.append(message(1))
+    assert store.append(message(2, group=second))
+    assert store.revision(GROUP) == 1
+    assert store.append(message(3, group=third))
+
+    assert store.revision(GROUP) is None
+    assert store.revision(second) == 2
+    assert store.revision(third) is not None
+
+
 @pytest.mark.parametrize("reason", ["capacity", "ttl"])
 def test_group_dedup_still_rejects_when_d1_forgets_seen_identity(reason):
     clock = Clock()

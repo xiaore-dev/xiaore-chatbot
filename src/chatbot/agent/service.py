@@ -122,6 +122,9 @@ class AgentService:
             return _BUSY
         return AgentReply("session_reset", "Agent 会话已清空。")
 
+    def is_chat_active(self, session: SessionKey) -> bool:
+        return (session.platform, session.bot_id, session.chat_type, session.chat_id) in self._active
+
     async def run(
         self, request: AgentRequest, *, deliver: DeliverReply | None = None,
         on_confirmed: ConfirmedReply | None = None,

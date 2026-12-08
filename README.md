@@ -1,6 +1,6 @@
 # xiaore-chatbot
 
-个人 QQ 聊天机器人，支持基础指令、娱乐指令、单局猜拳和 `/agent`。已发布的 v0.0.3 完成 Agent Stage C，真实 QQ 人工验收由用户实际操作确认 20/20 项通过。v0.0.4 的 D1 群消息感知、D2 群聊上下文和 D3 自然唤醒均默认关闭，真实 QQ 验收均待用户执行。[v0.0.3 版本说明](docs/RELEASE_v0.0.3.md) · [D1 验收](docs/TEST_PLAN.md#agent-stage-d1-真实-qq-人工验收) · [D2 验收](docs/TEST_PLAN.md#agent-stage-d2-真实-qq-人工验收) · [D3 验收](docs/TEST_PLAN.md#agent-stage-d3-真实-qq-人工验收)
+个人 QQ 聊天机器人，支持基础指令、娱乐指令、单局猜拳和 `/agent`。已发布的 v0.0.3 完成 Agent Stage C，真实 QQ 人工验收由用户实际操作确认 20/20 项通过。v0.0.4 的 D1 至 D5.3 功能已开发完成，现处于封版审查。用户已确认真实 QQ 群聊 @ 无响应问题解决，基础功能、Agent、群聊感知及消息攒批体验正常。Shadow 和 Active 的逐项真实验收与 MiniMax 社交质量评估仍待补录。社交功能默认关闭。[v0.0.3 版本说明](docs/RELEASE_v0.0.3.md) · [开发进度](docs/PROGRESS.md) · [封版验收记录](docs/TEST_PLAN.md#v004-social-policy-封版审查)
 
 ## 技术架构
 
@@ -106,9 +106,9 @@ pytest 覆盖基础指令、模拟客户端、游戏 Stage A 和 Stage B 的业�
 
 按下方 MiniMax 示例配置本地 `.env`，将 `AGENT_ENABLED` 设为 `true`，然后在项目根目录执行上面的启动命令。Agent 默认关闭，固定指令可直接使用。[安装和启动](#安装和启动)
 
-在与机器人的私聊或群聊发送 `/agent 掷 2 颗六面骰，列出点数和总和`，再发送 `/agent 刚才的总和是多少？`，即可在同一会话中追问。空发 `/agent` 会显示用法。任务支持最多 2000 个字符的纯文本，普通群聊消息和固定指令继续由原有规则处理。
+私聊直接发送 `/agent 掷 2 颗六面骰，列出点数和总和`，再发送 `/agent 刚才的总和是多少？`，即可在同一会话中追问。在群里用 QQ 的 @ 选择器选中机器人，再输入 `/agent 任务`，后续每次要调用模型也需 @。群里只发带任务的 `/agent` 不会调用模型。空发 `/agent` 会显示用法，无需 @。任务支持最多 2000 个字符的纯文本，固定指令继续由原有规则处理。
 
-短期历史仅保留当前会话中已正常完成、且桥接端确认投递的 `/agent` 正文与最终回复。私聊按对方账号隔离，群聊按群和发起人隔离，机器人账号之间也各自独立。精确发送 `/agent --reset` 可清空发起人当前会话的历史。清空无需调用模型，当前会话忙碌时会提示稍后再试。
+短期历史保留当前会话中已正常完成且经桥接端确认投递的任务正文与最终回复。私聊按对方账号隔离，群聊按群和发起人隔离，机器人账号之间也各自独立。精确发送 `/agent --reset` 可清空发起人当前会话的历史，群里也无需 @。清空无需调用模型，当前会话忙碌时会提示稍后再试。
 
 每个机器人账号下的每个私聊、每个群同一时间接收一个 Agent 请求，进程内最多同时处理三个。请求名额保留到回复投递结束，超限立即提示忙碌。历史保存在进程内存中，重启后清空。
 
@@ -141,7 +141,7 @@ D1 负责 OneBot 片段标准化和事件去重。运行时用 `LOG_LEVEL=INFO` 
 
 ## 群聊上下文
 
-Stage D2 在 D1 已启用且群白名单允许时生效。在同一获授权的测试配置中设置 `SOCIAL_CONTEXT_ENABLED=true` 并重启。D2 按机器人和群维护近期消息窗口，同群成员共用窗口，每条消息保留发送者和引用 ID。D2 在内存中短期保留群聊上下文。`/agent` 继续使用原有用户会话。向模型提供近期群聊内容只发生在通过下节传输授权的自然唤醒请求中。
+Stage D2 在 D1 已启用且群白名单允许时生效。在同一获授权的测试配置中设置 `SOCIAL_CONTEXT_ENABLED=true` 并重启。D2 按机器人和群维护近期消息窗口，同群成员共用窗口，每条消息保留发送者和引用 ID。D2 在内存中短期保留群聊上下文。`/agent` 继续使用原有用户会话。自然唤醒与社交模型流程使用各自的群聊文本传输授权。
 
 | 设置 | 默认值 |
 | --- | ---: |
@@ -157,20 +157,91 @@ Stage D2 在 D1 已启用且群白名单允许时生效。在同一获授权的�
 
 D3 默认关闭。仅在明确获准向 MiniMax 传输近期群聊文本、且已告知测试群成员处理范围的群启用。D1 的 `SOCIAL_GROUP_ALLOWLIST` 只授权本地感知，D3 另外要求群在 `SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST`，两份名单使用英文逗号分隔的群号。在测试配置中启用 Agent、D1、D2 和 `SOCIAL_WAKEUP_ENABLED=true`，填写两份白名单后，用 `LOG_LEVEL=INFO uv run --locked nb run` 启动。
 
-带实际文本任务的结构化 @ 机器人会唤醒 Agent。也可以直接引用机器人已确认送达的 Agent 回复并继续提问。两种信号同时出现时只处理一次。只有 @、只有引用或只有媒体的消息保持静默。群聊及私聊的 `/agent` 继续使用各自的原有上下文。
+在符合授权的群里，用 QQ 的 @ 选择器选中机器人并附上普通文本任务，即可唤醒 Agent。引用机器人已确认送达的 Agent 回复时，请输入问题，再用 QQ 选择器单独 @ 机器人。桥接器可能在引用片段后自动插入一个 @，该片段作为引用元数据处理。`SOCIAL_WAKEUP_REPLY=true` 允许可信引用随这次 @ 请求进入上下文。D4 关闭时，只有 @、单独引用或只有媒体的消息保持静默。显式 `/agent` 仍使用发起人的独立会话上下文。
 
 | 设置 | 默认值 |
 | --- | ---: |
 | `SOCIAL_WAKEUP_ENABLED` | `false` |
 | `SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST` | 空 |
-| `SOCIAL_WAKEUP_MENTION` | `true` |
-| `SOCIAL_WAKEUP_REPLY` | `true` |
+| `SOCIAL_WAKEUP_MENTION` | `true`，允许 @ 加普通文本的自然唤醒 |
+| `SOCIAL_WAKEUP_REPLY` | `true`，为 @ 唤醒补充可信引用上下文 |
 | `SOCIAL_WAKEUP_MAX_CONTEXT_MESSAGES` | 20 条 |
 | `SOCIAL_WAKEUP_MAX_CONTEXT_CHARS` | 8000 个群聊正文字符 |
 | `SOCIAL_BOT_MESSAGE_TTL` | 600 秒 |
 | `SOCIAL_BOT_MESSAGE_MAX_ENTRIES` | 4096 条 |
 
 自然唤醒仅发送有界的群聊文本、当前任务和适用的发起人独立历史。结构化成员和消息标识会替换成局部别名。成员直接写入正文的账号、个人信息或秘密仍可能发给模型，请使用无敏感内容的测试消息。验收查看 `social_wakeup`、`agent_social_input`、`bot_message`、`agent_delivery` 和 `agent_slot` 的状态与计数。[D3 配置与日志](docs/DESIGN_AGENT.md#agent-stage-d3-自然唤醒) · [真实 QQ 验收步骤](docs/TEST_PLAN.md#agent-stage-d3-真实-qq-人工验收)
+
+## 群聊多条消息攒批
+
+D4 默认关闭，D3 原有 @ 文本即时唤醒继续生效。在已经完成 Agent、D1、D2、D3 和两份群白名单配置的测试实例中，设 `SOCIAL_BUFFER_ENABLED=true` 并用 `LOG_LEVEL=INFO uv run --locked nb run` 重启。使用已授权向 MiniMax 传输近期群聊文本且成员已经知情的群。
+
+用 QQ 选择器 @ 机器人后，同一人可在短窗口内继续发多条文本，机器人合并为一次任务。仅发 @ 时，可在空 @ 窗口内补第一条正文。其他成员的普通消息只进入群聊背景。同一群同时收集一个任务，到期未收到正文的任务静默清理。普通消息只有在自己已开启且仍有效的窗口内才可追加。机器人回复后，需要新的明确 @ 才能发起下一轮自然唤醒。
+
+| 设置 | 默认值 |
+| --- | ---: |
+| `SOCIAL_BUFFER_ENABLED` | `false` |
+| `SOCIAL_BUFFER_DEBOUNCE_SECONDS` | 1.2 秒 |
+| `SOCIAL_BUFFER_EMPTY_MENTION_SECONDS` | 2.5 秒 |
+| `SOCIAL_BUFFER_MAX_WAIT_SECONDS` | 4.0 秒 |
+| `SOCIAL_BUFFER_MAX_MESSAGES` | 8 条 |
+| `SOCIAL_BUFFER_MAX_CHARS` | 4000 个任务字符，计入消息间换行 |
+| `SOCIAL_BUFFER_MAX_PENDING_GROUPS` | 64 群 |
+
+有效的 `@机器人 /agent 任务` 仍立即执行，`/agent --reset` 仍可直接清空自己的会话，两者均取消发起人自己的尚未开始执行的批次。验收可用 `pending_turn_id` 和实际派发后的 `turn_id` 对照 `pending_turn`、Agent 投递与历史日志。[D4 配置与生命周期](docs/DESIGN_AGENT.md#agent-stage-d4-消息攒批) · [真实 QQ 验收步骤](docs/TEST_PLAN.md#agent-stage-d4-真实-qq-人工验收)
+
+## 本地社交候选门控
+
+D5.1 默认关闭。测试群需同时授权本地感知和本地候选评估，并已告知成员。在同一测试 `.env` 中启用 D1、D2 和 `SOCIAL_GATE_ENABLED=true`，把该群同时加入 `SOCIAL_GROUP_ALLOWLIST` 与 `SOCIAL_GATE_GROUP_ALLOWLIST`。多群使用英文逗号分隔，任一名单为空即无法评估。用 `LOG_LEVEL=INFO uv run --locked nb run` 重启。D3 的传输名单独立，D5.1 可在 D3 关闭时运行。
+
+门控只筛选具有明确开放求助句式的群消息，例如“有没有人知道图书馆周末几点开门”和“谁能帮我找一下测试说明”。已有指令、@、引用和正在等待或执行的群任务优先处理。默认只记录本地候选结果。启用社交模式后，准入候选可以进入独立模型分类流程。
+
+| 设置 | 默认值 |
+| --- | ---: |
+| `SOCIAL_GATE_ENABLED` | `false` |
+| `SOCIAL_GATE_GROUP_ALLOWLIST` | 空 |
+| `SOCIAL_GATE_COOLDOWN_SECONDS` | 30 秒 |
+| `SOCIAL_GATE_MAX_PER_GROUP_HOUR` | 滚动一小时每群 10 个 |
+| `SOCIAL_GATE_MAX_GLOBAL_HOUR` | 滚动一小时全局 60 个 |
+| `SOCIAL_GATE_MAX_TRACKED_GROUPS` | 64 群 |
+
+查看 `social_gate_startup` 和 `social_gate` 的准入原因、规则、冷却、计数及修订编号。真实运行使用 `INFO`，NoneBot 插件加载前的 DEBUG 配置日志仍可能输出凭据。[D5.1 设计](docs/DESIGN_AGENT.md#agent-stage-d51-社交候选门控) · [真实 QQ 验收步骤](docs/TEST_PLAN.md#agent-stage-d51-真实-qq-人工验收)
+
+## 影子社交决策
+
+D5.2 默认关闭。取得测试群对本地感知、本地候选评估和向 MiniMax 传输社交分析文本的许可，并告知成员后，启用 Agent 模型配置、D1、D2 和 D5.1。在 `SOCIAL_GROUP_ALLOWLIST`、`SOCIAL_GATE_GROUP_ALLOWLIST` 及下表的传输名单中填入该群号，用 `LOG_LEVEL=INFO uv run --locked nb run` 重启。D3 和 D4 可保持关闭，D3 传输授权独立。未知社交模式安全关闭。
+
+| 设置 | 默认值 |
+| --- | --- |
+| `SOCIAL_DECISION_MODE` | `off`，影子测试时设为 `shadow`，具备主动发言授权时使用 `active` |
+| `SOCIAL_DECISION_TRANSFER_GROUP_ALLOWLIST` | 空，多个群号用英文逗号分隔 |
+| `SOCIAL_DECISION_TIMEOUT_SECONDS` | 8 秒 |
+| `SOCIAL_DECISION_MAX_CONTEXT_MESSAGES` | 12 条背景消息 |
+| `SOCIAL_DECISION_MAX_CONTEXT_CHARS` | 候选和背景共 4000 个正文字符 |
+| `SOCIAL_DECISION_MAX_OUTPUT_TOKENS` | 256 |
+| `SOCIAL_DECISION_MAX_INFLIGHT` | 影子或主动流程全局在途 1 个 |
+| `SOCIAL_DECISION_CANDIDATE_TTL` | 10 秒 |
+
+向白名单测试群发送合成的开放求助，查看 `social_gate` 和 `social_decision` 中的准入、快照修订、调用次数及状态。影子模式只记录 `respond` 或 `silent` 分类，QQ 保持静默。传输内容中的结构化成员标识使用局部别名，成员在消息正文中填写的个人信息仍可能随授权文本传输。[D5.2 设计](docs/DESIGN_AGENT.md#agent-stage-d52-影子社交决策) · [真实验收步骤](docs/TEST_PLAN.md#agent-stage-d52-真实验收)
+
+## 主动社交
+
+D5.3 使用 `SOCIAL_DECISION_MODE=active`。只在成员已知情的授权测试群配置。启用 D1、D2、D5.1 和有效的 MiniMax 模型配置，将测试群同时加入 `SOCIAL_GROUP_ALLOWLIST`、`SOCIAL_GATE_GROUP_ALLOWLIST`、`SOCIAL_DECISION_TRANSFER_GROUP_ALLOWLIST` 与 `SOCIAL_ACTIVE_GROUP_ALLOWLIST`。主动发言许可须包含向 MiniMax 传输群聊文本以生成回复的目的。D3 的明确任务传输许可独立。任一名单为空或未授权该群时，该群无法启动主动流程。用 `LOG_LEVEL=INFO uv run --locked nb run` 启动测试实例。
+
+| 设置 | 默认值 |
+| --- | --- |
+| `SOCIAL_ACTIVE_GROUP_ALLOWLIST` | 空，多个群号用英文逗号分隔 |
+| `SOCIAL_ACTIVE_SETTLE_SECONDS` | 1.5 秒观察窗口 |
+| `SOCIAL_ACTIVE_COOLDOWN_SECONDS` | 同群 300 秒 |
+| `SOCIAL_ACTIVE_MAX_PER_GROUP_HOUR` | 每群滚动一小时 2 次发送尝试 |
+| `SOCIAL_ACTIVE_MAX_GLOBAL_HOUR` | 全局滚动一小时 12 次发送尝试 |
+| `SOCIAL_ACTIVE_MAX_REPLY_CHARS` | 300 个回复字符 |
+| `SOCIAL_ACTIVE_REPLY_TIMEOUT_SECONDS` | 8 秒 |
+| `SOCIAL_ACTIVE_MAX_AGE_SECONDS` | 候选创建到发送尝试最多 20 秒 |
+
+观察结束后读取最新同群快照，分类和回复生成共用该快照。只为仍未得到回答的开放求助生成简短普通文本，输出最多 1024 tokens。分类仍受默认 10 秒候选有效期约束。快照建立后新群消息、权限失效或同群明确任务都可作废主动流程。发言额度在发送前登记，发送失败或回执不明确时仍计入额度。
+
+群里的明确 Agent 任务仍以 QQ 结构化 @ 发起。主动社交只发送一段普通群文本，无工具、个人会话或可信引用副作用。回显自身消息不会开启候选。验收用 `decision_id` 和 `social_action_id` 关联 `social_decision` 与 `social_action` 的修订及投递状态，用手机核对实际收到的文本。[D5.3 设计](docs/DESIGN_AGENT.md#agent-stage-d53-主动社交) · [D5.3 真实验收](docs/TEST_PLAN.md#agent-stage-d53-真实验收)
 
 ## Agent Stage A 配置与验收
 

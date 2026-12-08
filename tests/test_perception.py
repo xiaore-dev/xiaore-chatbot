@@ -107,6 +107,32 @@ def test_explicit_dotenv_d3_bundle_includes_bot_message_settings(tmp_path):
     )
 
 
+def test_dotenv_d1_cannot_inherit_candidate_evaluation_permission(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("SOCIAL_ENABLED=true\nSOCIAL_GROUP_ALLOWLIST=123\nSOCIAL_GATE_ENABLED=true\n")
+    settings = load_social_settings({"SOCIAL_GATE_GROUP_ALLOWLIST": "123"}, env_file=env_file)
+
+    assert settings["SOCIAL_GATE_ENABLED"] == "true"
+    assert "SOCIAL_GATE_GROUP_ALLOWLIST" not in settings
+
+
+def test_explicit_dotenv_gate_bundle_preserves_external_stage_configuration(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("SOCIAL_GATE_ENABLED=true\nSOCIAL_GATE_GROUP_ALLOWLIST=123\n")
+    settings = load_social_settings({
+        "SOCIAL_ENABLED": "true",
+        "SOCIAL_BUFFER_ENABLED": "true",
+        "SOCIAL_GATE_ENABLED": "false",
+        "SOCIAL_GATE_GROUP_ALLOWLIST": "456",
+        "SOCIAL_GATE_COOLDOWN_SECONDS": "5",
+    }, env_file=env_file)
+
+    assert settings["SOCIAL_ENABLED"] == settings["SOCIAL_BUFFER_ENABLED"] == "true"
+    assert settings["SOCIAL_GATE_ENABLED"] == "true"
+    assert settings["SOCIAL_GATE_GROUP_ALLOWLIST"] == "123"
+    assert "SOCIAL_GATE_COOLDOWN_SECONDS" not in settings
+
+
 def test_normalized_message_is_an_immutable_snapshot(message):
     with pytest.raises(FrozenInstanceError):
         message.text = "changed"
