@@ -7,10 +7,28 @@ from .onebot_message import looks_like_command
 from .perception import SocialConfig
 
 
+class ConfirmedMessageData(dict):
+    """OneBot returned this message ID in a successful, synchronous API envelope."""
+
+
 class Adapter(OneBotAdapter):
     """Retain native OneBot routing and avoid reply lookups for D1 messages."""
 
     social_config = SocialConfig()
+
+    @classmethod
+    def json_to_event(cls, json_data):
+        # The native transport strips the API envelope before bot.send returns.
+        # Preserve confirmation without altering what callers read from data.
+        if (
+            isinstance(json_data, dict) and "post_type" not in json_data
+            and json_data.get("status") == "ok"
+            and type(json_data.get("retcode")) is int and json_data["retcode"] == 0
+            and isinstance(data := json_data.get("data"), dict)
+            and type(data.get("message_id")) is int
+        ):
+            json_data = {**json_data, "data": ConfirmedMessageData(data)}
+        return super().json_to_event(json_data)
 
     def allows_perception(self, bot: Bot, event: GroupMessageEvent) -> bool:
         config = self.social_config

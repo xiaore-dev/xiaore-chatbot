@@ -71,9 +71,11 @@ def load_social_settings(
         return values
     inherited = process_environ if environ is None else environ
     context_from_file = "SOCIAL_CONTEXT_ENABLED" in values
+    wakeup_from_file = "SOCIAL_WAKEUP_ENABLED" in values
     values.update({
         name: value for name, value in inherited.items()
         if name.startswith("SOCIAL_") and not (context_from_file and name.startswith("SOCIAL_CONTEXT_"))
+        and not (wakeup_from_file and name.startswith(("SOCIAL_WAKEUP_", "SOCIAL_BOT_MESSAGE_")))
     })
     return values
 
@@ -96,7 +98,8 @@ def read_social_flag(values: Mapping[str, str | None], name: str) -> bool:
     raise SocialConfigurationError(f"{name} 必须是布尔值")
 
 
-def _parse_group_allowlist(value: str) -> frozenset[int]:
+def read_social_allowlist(values: Mapping[str, str | None], name: str) -> frozenset[int]:
+    value = _setting(values, name)
     if not value:
         return frozenset()
 
@@ -108,7 +111,7 @@ def _parse_group_allowlist(value: str) -> frozenset[int]:
             not token.isascii() or not token.isdecimal()
             or not 1 <= len(digits) <= 19 or int(digits) > _MAX_QQ_ID
         ):
-            raise SocialConfigurationError("SOCIAL_GROUP_ALLOWLIST 必须是用逗号分隔的有效群号")
+            raise SocialConfigurationError(f"{name} 必须是用逗号分隔的有效群号")
         groups.add(int(digits))
     return frozenset(groups)
 
@@ -159,7 +162,7 @@ class SocialConfig:
         defaults = cls()
         return cls(
             enabled=read_social_flag(values, "SOCIAL_ENABLED"),
-            group_allowlist=_parse_group_allowlist(_setting(values, "SOCIAL_GROUP_ALLOWLIST")),
+            group_allowlist=read_social_allowlist(values, "SOCIAL_GROUP_ALLOWLIST"),
             max_message_chars=read_social_number(values, "SOCIAL_MAX_MESSAGE_CHARS", defaults.max_message_chars, int),
             dedup_ttl=read_social_number(values, "SOCIAL_DEDUP_TTL", defaults.dedup_ttl, float),
             dedup_max_entries=read_social_number(values, "SOCIAL_DEDUP_MAX_ENTRIES", defaults.dedup_max_entries, int),

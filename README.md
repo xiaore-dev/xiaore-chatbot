@@ -1,6 +1,6 @@
 # xiaore-chatbot
 
-个人 QQ 聊天机器人，支持基础指令、娱乐指令、单局猜拳和 `/agent`。已发布的 v0.0.3 完成 Agent Stage C，真实 QQ 人工验收由用户实际操作确认 20/20 项通过。v0.0.4 的 D1 群消息感知和 D2 群聊上下文均默认关闭，真实 QQ 验收均待用户执行。[v0.0.3 版本说明](docs/RELEASE_v0.0.3.md) · [D1 验收](docs/TEST_PLAN.md#agent-stage-d1-真实-qq-人工验收) · [D2 验收](docs/TEST_PLAN.md#agent-stage-d2-真实-qq-人工验收)
+个人 QQ 聊天机器人，支持基础指令、娱乐指令、单局猜拳和 `/agent`。已发布的 v0.0.3 完成 Agent Stage C，真实 QQ 人工验收由用户实际操作确认 20/20 项通过。v0.0.4 的 D1 群消息感知、D2 群聊上下文和 D3 自然唤醒均默认关闭，真实 QQ 验收均待用户执行。[v0.0.3 版本说明](docs/RELEASE_v0.0.3.md) · [D1 验收](docs/TEST_PLAN.md#agent-stage-d1-真实-qq-人工验收) · [D2 验收](docs/TEST_PLAN.md#agent-stage-d2-真实-qq-人工验收) · [D3 验收](docs/TEST_PLAN.md#agent-stage-d3-真实-qq-人工验收)
 
 ## 技术架构
 
@@ -141,7 +141,7 @@ D1 负责 OneBot 片段标准化和事件去重。运行时用 `LOG_LEVEL=INFO` 
 
 ## 群聊上下文
 
-Stage D2 在 D1 已启用且群白名单允许时生效。在同一获授权的测试配置中设置 `SOCIAL_CONTEXT_ENABLED=true` 并重启。D2 按机器人和群维护近期消息窗口，同群成员共用窗口，每条消息保留发送者和引用 ID。普通消息保持静默，群聊上下文只在内存中短期保留。`/agent` 继续使用原有用户会话，群聊上下文不会发给模型。
+Stage D2 在 D1 已启用且群白名单允许时生效。在同一获授权的测试配置中设置 `SOCIAL_CONTEXT_ENABLED=true` 并重启。D2 按机器人和群维护近期消息窗口，同群成员共用窗口，每条消息保留发送者和引用 ID。D2 在内存中短期保留群聊上下文。`/agent` 继续使用原有用户会话。向模型提供近期群聊内容只发生在通过下节传输授权的自然唤醒请求中。
 
 | 设置 | 默认值 |
 | --- | ---: |
@@ -152,6 +152,25 @@ Stage D2 在 D1 已启用且群白名单允许时生效。在同一获授权的�
 | `SOCIAL_CONTEXT_MAX_GROUPS` | 64 群 |
 
 验收查看 `group_context_startup` 和 `group_context` 日志中的计数、修订号及引用状态。清理或重启后旧消息不会保留。[D2 配置与日志](docs/DESIGN_AGENT.md#agent-stage-d2-群聊上下文) · [真实 QQ 验收步骤](docs/TEST_PLAN.md#agent-stage-d2-真实-qq-人工验收)
+
+## 群聊自然唤醒
+
+D3 默认关闭。仅在明确获准向 MiniMax 传输近期群聊文本、且已告知测试群成员处理范围的群启用。D1 的 `SOCIAL_GROUP_ALLOWLIST` 只授权本地感知，D3 另外要求群在 `SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST`，两份名单使用英文逗号分隔的群号。在测试配置中启用 Agent、D1、D2 和 `SOCIAL_WAKEUP_ENABLED=true`，填写两份白名单后，用 `LOG_LEVEL=INFO uv run --locked nb run` 启动。
+
+带实际文本任务的结构化 @ 机器人会唤醒 Agent。也可以直接引用机器人已确认送达的 Agent 回复并继续提问。两种信号同时出现时只处理一次。只有 @、只有引用或只有媒体的消息保持静默。群聊及私聊的 `/agent` 继续使用各自的原有上下文。
+
+| 设置 | 默认值 |
+| --- | ---: |
+| `SOCIAL_WAKEUP_ENABLED` | `false` |
+| `SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST` | 空 |
+| `SOCIAL_WAKEUP_MENTION` | `true` |
+| `SOCIAL_WAKEUP_REPLY` | `true` |
+| `SOCIAL_WAKEUP_MAX_CONTEXT_MESSAGES` | 20 条 |
+| `SOCIAL_WAKEUP_MAX_CONTEXT_CHARS` | 8000 个群聊正文字符 |
+| `SOCIAL_BOT_MESSAGE_TTL` | 600 秒 |
+| `SOCIAL_BOT_MESSAGE_MAX_ENTRIES` | 4096 条 |
+
+自然唤醒仅发送有界的群聊文本、当前任务和适用的发起人独立历史。结构化成员和消息标识会替换成局部别名。成员直接写入正文的账号、个人信息或秘密仍可能发给模型，请使用无敏感内容的测试消息。验收查看 `social_wakeup`、`agent_social_input`、`bot_message`、`agent_delivery` 和 `agent_slot` 的状态与计数。[D3 配置与日志](docs/DESIGN_AGENT.md#agent-stage-d3-自然唤醒) · [真实 QQ 验收步骤](docs/TEST_PLAN.md#agent-stage-d3-真实-qq-人工验收)
 
 ## Agent Stage A 配置与验收
 

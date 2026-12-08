@@ -8,6 +8,7 @@ from chatbot.perception import (
     MessageDeduplicator, NormalizedMessage, SocialConfig, SocialConfigurationError,
     load_social_settings,
 )
+from chatbot.wakeup import WakeupConfig
 
 
 @pytest.fixture
@@ -74,6 +75,35 @@ def test_d1_and_d2_can_be_configured_together_by_environment():
     assert SocialConfig.from_settings(settings).enabled
     assert GroupContextConfig.from_settings(settings) == GroupContextConfig(
         enabled=True, message_ttl=0.5,
+    )
+
+
+def test_dotenv_d1_bundle_cannot_inherit_external_transfer_permission(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("SOCIAL_ENABLED=true\nSOCIAL_GROUP_ALLOWLIST=123\nSOCIAL_WAKEUP_ENABLED=true\n")
+    settings = load_social_settings({
+        "SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST": "123",
+        "SOCIAL_BOT_MESSAGE_TTL": "9",
+    }, env_file=env_file)
+    assert WakeupConfig.from_settings(settings) == WakeupConfig(enabled=True)
+
+
+def test_explicit_dotenv_d3_bundle_includes_bot_message_settings(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SOCIAL_WAKEUP_ENABLED=true\nSOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST=123\nSOCIAL_BOT_MESSAGE_TTL=2\n",
+    )
+    settings = load_social_settings({
+        "SOCIAL_ENABLED": "true",
+        "SOCIAL_CONTEXT_ENABLED": "true",
+        "SOCIAL_WAKEUP_ENABLED": "false",
+        "SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST": "999",
+        "SOCIAL_BOT_MESSAGE_MAX_ENTRIES": "9",
+    }, env_file=env_file)
+    assert SocialConfig.from_settings(settings).enabled
+    assert GroupContextConfig.from_settings(settings).enabled
+    assert WakeupConfig.from_settings(settings) == WakeupConfig(
+        enabled=True, transfer_group_allowlist=frozenset({123}), bot_message_ttl=2.0,
     )
 
 

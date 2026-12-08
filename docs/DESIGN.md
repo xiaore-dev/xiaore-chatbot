@@ -28,7 +28,9 @@ Stage A 的五个娱乐插件和 Stage B 的猜拳插件由 `plugins/` 自动加
 
 `plugins/social.py` 的 D1 群消息感知使用优先级 `20` 和 `block=False`。优先级 `10` 的固定指令和 `/agent` 继续走原有路径。`chatbot.onebot.Adapter` 继承 OneBot V11 的连接与事件解析，允许群里的普通引用消息直接进入 NoneBot 分发，因此无需查找引用原文。[D1 设计](DESIGN_AGENT.md#agent-stage-d1-消息感知)
 
-D2 从同一个感知 handler 获取 D1 已接受的 `NormalizedMessage`。启用时，handler 将授权群的消息交给平台无关的群上下文管理器。这个路径只在内存追加和清理窗口，普通群消息保持静默。`/agent` 继续从独立的 Stage C 用户会话获取历史。[D2 设计](DESIGN_AGENT.md#agent-stage-d2-群聊上下文)
+D2 从同一个感知 handler 获取 D1 已接受的 `NormalizedMessage`。启用时，handler 将授权群的消息交给平台无关的群上下文管理器，在内存追加和清理窗口。[D2 设计](DESIGN_AGENT.md#agent-stage-d2-群聊上下文)
+
+D3 继续使用该感知 handler。在 D2 追加成功且通过独立外部传输授权后，平台无关的唤醒策略才可把结构化 @ 或可信引用送入与 `/agent` 共用的 Agent Service。群聊普通事件仍读取 `original_message`，普通引用沿用 D1 跳过 `get_msg` 的处理。OneBot V11 WebSocket 回执经 `status=ok`、整数 `retcode=0` 与整数 `message_id` 校验后用于登记。显式命令的优先级与模型上下文沿用原有路径。[D3 设计](DESIGN_AGENT.md#agent-stage-d3-自然唤醒)
 
 娱乐功能仅使用当前消息、本地时间、随机逻辑和静态语录，无需持久化。测试使用固定日期或可控的随机来源验证规则，并通过独立进程验证真实的本地 WebSocket 收发。
 

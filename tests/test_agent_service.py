@@ -1,16 +1,17 @@
 import asyncio
 import json
 import logging
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from chatbot.agent.budget import TurnBudget
 from chatbot.agent.llm_client import LLMResponse, TokenUsage, ToolCall
-from chatbot.agent.service import AgentRequest, AgentService
+from chatbot.agent.service import AgentRequest, AgentService, DeliveryReceipt, MAX_SOCIAL_INPUT_BYTES
 from chatbot.agent.session import SessionConfig, SessionKey, SessionManager
 from chatbot.agent.tool_registry import ToolArguments, ToolRegistry
 from chatbot.agent.tools import QQ_TOOLS, build_qq_registry
+from chatbot.social_context import SocialContext
 
 
 pytestmark = pytest.mark.asyncio
@@ -325,3 +326,113 @@ async def test_cancel_during_delivery_releases_lease_without_committing(end, cap
         assert (await service.run(other)).reason == "final_reply"
     await service.aclose()
     llm.aclose.assert_awaited_once()
+
+
+SOCIAL_SESSION = SessionKey("qq", "bot-a", "group", 42, 56)
+
+
+def social_request():
+    content = '{"kind":"group_wakeup","context":[],"current":{"text":"本轮任务"}}'
+    return AgentRequest(
+        SOCIAL_SESSION, "本轮任务",
+        social_context=SocialContext(content, 1, 0, 0, len(content.encode("utf-8"))),
+    )
+
+
+async def test_social_confirmation_runs_after_plain_task_commit_and_before_release(monkeypatch):
+    manager = SessionManager()
+    commit = Mock(wraps=manager.commit)
+    monkeypatch.setattr(manager, "commit", commit)
+    llm = client([final("本轮结果"), final("再次回复")])
+    service = AgentService(llm, build_qq_registry(), sessions=manager)
+    request = social_request()
+    receipt = DeliveryReceipt(1234)
+
+    def on_confirmed(reply, confirmation):
+        commit.assert_called_once_with(SOCIAL_SESSION, request.task, reply.text, turn_id=request.turn_id)
+        assert confirmation == receipt
+        assert service.reset(AgentRequest(SOCIAL_SESSION, "--reset")).reason == "busy"
+
+    callback = Mock(side_effect=on_confirmed)
+    try:
+        await service.run(request, deliver=AsyncMock(return_value=receipt), on_confirmed=callback)
+        callback.assert_called_once()
+        assert json.loads(llm.chat.await_args.args[0][-1]["content"])["current"]["text"] == request.task
+        await service.run(AgentRequest(SOCIAL_SESSION, "继续"))
+        assert llm.chat.await_args.args[0][1:] == [
+            {"role": "user", "content": "本轮任务"},
+            {"role": "assistant", "content": "本轮结果"},
+            {"role": "user", "content": "继续"},
+        ]
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize(("result", "receipt", "reason"), [
+    (RuntimeError("private upstream details"), DeliveryReceipt(1), "model_error"),
+    (TimeoutError(), DeliveryReceipt(1), "model_timeout"),
+    (final(), False, "final_reply"),
+])
+async def test_social_failure_does_not_commit_or_emit_confirmation(result, receipt, reason):
+    llm = client([result, final()])
+    service = AgentService(llm, build_qq_registry())
+    callback = Mock()
+    try:
+        reply = await service.run(
+            social_request(), deliver=AsyncMock(return_value=receipt), on_confirmed=callback,
+        )
+        assert reply.reason == reason
+        callback.assert_not_called()
+        await service.run(AgentRequest(SOCIAL_SESSION, "fresh"))
+        assert llm.chat.await_args.args[0][1:] == [{"role": "user", "content": "fresh"}]
+    finally:
+        await service.aclose()
+
+
+async def test_social_cancellation_releases_slot_without_emitting_confirmation():
+    waiting = asyncio.Event()
+
+    async def delayed_receipt(_reply):
+        waiting.set()
+        await asyncio.Future()
+
+    llm = client([final(), final()])
+    service = AgentService(llm, build_qq_registry())
+    callback = Mock()
+    pending = asyncio.create_task(service.run(social_request(), deliver=delayed_receipt, on_confirmed=callback))
+    try:
+        await asyncio.wait_for(waiting.wait(), 1)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        callback.assert_not_called()
+        await service.run(AgentRequest(SOCIAL_SESSION, "fresh"))
+        assert llm.chat.await_args.args[0][1:] == [{"role": "user", "content": "fresh"}]
+    finally:
+        if not pending.done():
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        await service.aclose()
+
+
+async def test_social_initial_message_byte_limit_drops_whole_old_history_pairs():
+    manager = SessionManager(SessionConfig(max_chars=100000))
+    key = SOCIAL_SESSION
+    manager.acquire(key, turn_id="seed")
+    manager.commit(key, "旧" * 23000, "过长记录", turn_id="seed")
+    manager.commit(key, "近期问题", "近期回复", turn_id="seed")
+    manager.release(key, turn_id="seed")
+    llm = client([final()])
+    service = AgentService(llm, build_qq_registry(), sessions=manager)
+    try:
+        request = social_request()
+        assert (await service.run(request)).reason == "final_reply"
+        messages = llm.chat.await_args.args[0]
+        assert len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode()) <= MAX_SOCIAL_INPUT_BYTES
+        assert messages[1:] == [
+            {"role": "user", "content": "近期问题"},
+            {"role": "assistant", "content": "近期回复"},
+            {"role": "user", "content": request.social_context.payload},
+        ]
+    finally:
+        await service.aclose()

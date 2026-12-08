@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from typing import Literal
 
 from nonebot import get_driver, on_command
 from nonebot.adapters.onebot.v11 import (
@@ -11,13 +12,18 @@ from nonebot.params import CommandArg, RawCommand
 from chatbot.agent.config import AgentConfig
 from chatbot.agent.errors import LLMConfigurationError
 from chatbot.agent.llm_client import OpenAICompatibleClient
-from chatbot.agent.service import AgentReply, AgentRequest, AgentService, MAX_TASK_CHARS
+from chatbot.agent.service import AgentReply, AgentRequest, AgentService, DeliveryReceipt, MAX_TASK_CHARS
 from chatbot.agent.session import SessionKey, SessionManager
 from chatbot.agent.tools import build_qq_registry
+from chatbot.group_context import GroupKey
+from chatbot.onebot import ConfirmedMessageData
+from chatbot.wakeup import BotMessageRegistry
 
 
 USAGE = "用法：/agent <任务内容>，例如 /agent 掷 2 颗六面骰。仅支持纯文本任务。\n/agent --reset 清空当前会话。"
 _service: AgentService | None = None
+_reply_registry: BotMessageRegistry | None = None
+_reply_groups: frozenset[int] = frozenset()
 _log_bridge = LoguruHandler()
 _core_log = logging.getLogger("chatbot.agent")
 
@@ -91,14 +97,27 @@ agent_cmd = on_command(
 )
 
 
-async def deliver(bot: Bot, event: MessageEvent, request: AgentRequest, reply: AgentReply) -> bool:
+def get_agent_service() -> AgentService | None:
+    return _service
+
+
+def set_reply_registry(registry: BotMessageRegistry | None, groups: frozenset[int] = frozenset()) -> None:
+    global _reply_registry, _reply_groups
+    _reply_registry, _reply_groups = registry, groups
+
+
+async def deliver(
+    bot: Bot, event: MessageEvent, request: AgentRequest, reply: AgentReply, *,
+    verify_receipt: bool = False,
+) -> bool | DeliveryReceipt:
     chat_type = request.session.chat_type
     logger.info("agent_reply turn_id={} chat_type={} reason={}", request.turn_id, chat_type, reply.reason)
     delivery = "cancelled"
     try:
         receipt = await bot.send(event, MessageSegment.text(reply.text))
-        # OneBot send_msg returns an integer message ID on confirmed success.
         confirmed = isinstance(receipt, dict) and type(receipt.get("message_id")) is int
+        if verify_receipt:
+            confirmed = confirmed and isinstance(receipt, ConfirmedMessageData)
         delivery = "ok" if confirmed else "unconfirmed"
     except Exception:
         delivery = "failed"
@@ -107,7 +126,47 @@ async def deliver(bot: Bot, event: MessageEvent, request: AgentRequest, reply: A
             "agent_delivery turn_id={} chat_type={} status={}",
             request.turn_id, chat_type, delivery,
         )
+    if verify_receipt and delivery == "ok":
+        return DeliveryReceipt(receipt["message_id"])
     return delivery == "ok"
+
+
+async def run_agent_request(
+    bot: Bot, event: MessageEvent, service: AgentService, request: AgentRequest,
+    *, source: Literal["agent", "wakeup"] = "agent",
+) -> AgentReply:
+    registry = _reply_registry
+    register = (
+        registry is not None and isinstance(event, GroupMessageEvent)
+        and event.group_id in _reply_groups and str(event.self_id) == bot.self_id
+    )
+    verify_receipt = register or source == "wakeup"
+    delivery_started = False
+
+    async def send_reply(reply: AgentReply) -> bool | DeliveryReceipt:
+        nonlocal delivery_started
+        delivery_started = True
+        return await deliver(bot, event, request, reply, verify_receipt=verify_receipt)
+
+    def remember_reply(reply: AgentReply, receipt: DeliveryReceipt) -> None:
+        if registry is not None and _reply_registry is registry:
+            session = request.session
+            registry.register(
+                GroupKey(session.platform, session.bot_id, session.chat_id), receipt.message_id,
+                source=source, text=reply.text, turn_id=request.turn_id,
+            )
+
+    try:
+        if register:
+            return await service.run(request, deliver=send_reply, on_confirmed=remember_reply)
+        return await service.run(request, deliver=send_reply)
+    except asyncio.CancelledError:
+        if not delivery_started:
+            logger.info(
+                "agent_delivery turn_id={} chat_type={} status=not_attempted",
+                request.turn_id, request.session.chat_type,
+            )
+        raise
 
 
 @agent_cmd.handle()
@@ -129,22 +188,7 @@ async def handle_agent(bot: Bot, event: MessageEvent, args: Message = CommandArg
     elif task == "--reset":
         reply = service.reset(request)
     else:
-        delivery_started = False
-
-        async def send_reply(result: AgentReply) -> bool:
-            nonlocal delivery_started
-            delivery_started = True
-            return await deliver(bot, event, request, result)
-
-        try:
-            await service.run(request, deliver=send_reply)
-        except asyncio.CancelledError:
-            if not delivery_started:
-                logger.info(
-                    "agent_delivery turn_id={} chat_type={} status=not_attempted",
-                    request.turn_id, session.chat_type,
-                )
-            raise
+        await run_agent_request(bot, event, service, request)
         return
 
     await deliver(bot, event, request, reply)

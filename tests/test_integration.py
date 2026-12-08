@@ -50,6 +50,7 @@ from chatbot.onebot import Adapter
 mock_agent = len(sys.argv) > 2
 social_mode = sys.argv[3] if len(sys.argv) > 3 else None
 social_overrides = json.loads(sys.argv[6]) if len(sys.argv) > 6 else {}
+fixture_agent_enabled = social_overrides.pop("_fixture_agent_enabled", "true")
 workdir = Path.cwd()
 os.environ["AGENT_ENABLED"] = "false"
 for key in tuple(os.environ):
@@ -71,13 +72,16 @@ if mock_agent:
         os.environ["SOCIAL_CONTEXT_ENABLED"] = (
             "false" if social_overrides.get("SOCIAL_CONTEXT_ENABLED") == "true" else "true"
         )
+        os.environ.update(
+            SOCIAL_WAKEUP_ENABLED="true", SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST=groups,
+        )
     if social_mode in {"empty_allowlist", "configuration_error"}:
         groups = "9876543210123,invalid" if social_mode == "configuration_error" else ""
         social_settings = f"SOCIAL_ENABLED=true\\nSOCIAL_GROUP_ALLOWLIST={groups}\\n"
     social_settings += "".join(f"{name}={value}\\n" for name, value in social_overrides.items())
     # Simulate starting from a shell with stale variables for a different provider.
     (workdir / ".env").write_text(
-        "AGENT_ENABLED=true\\n"
+        f"AGENT_ENABLED={fixture_agent_enabled}\\n"
         "AGENT_API_KEY=test-key\\n"
         "AGENT_BASE_URL=http://127.0.0.1:1/v1\\n"
         "AGENT_MODEL=mock\\n"
@@ -93,6 +97,7 @@ if mock_agent:
 nonebot.init(
     driver="~fastapi", command_start={"/"}, command_sep={"."},
     onebot_access_token=None, log_level="INFO" if mock_agent else "WARNING",
+    nickname={"测试助手"} if social_mode else set(),
 )
 project_root = sys.argv[1]
 os.chdir(project_root)
@@ -121,6 +126,19 @@ if mock_agent:
             assert all(set(message) == {"role", "content"} for message in history)
             assert [message["role"] for message in history] == ["user", "assistant"] * (len(history) // 2)
             assert all(message["content"] != "ordinary-stage-c-marker" for message in history)
+
+            if task.startswith("{"):
+                envelope = json.loads(task)
+                assert envelope["kind"] == "group_wakeup"
+                return await self.chat_wakeup(envelope, history, messages[current_user + 1:], tools)
+            if task == "d3-check-history":
+                assert history == [
+                    {"role": "user", "content": "remember d3-own-memory"},
+                    {"role": "assistant", "content": "已记住。"},
+                    {"role": "user", "content": "d3-context-tool"},
+                    {"role": "assistant", "content": "1368"},
+                ]
+                return LLMResponse("会话核对通过。", (), "stop", None)
 
             if task.startswith("remember "):
                 return LLMResponse("已记住。", (), "stop", None)
@@ -159,6 +177,69 @@ if mock_agent:
             if task == "multi" and len(receipts) == 1:
                 return LLMResponse(None, (ToolCall("b", "add", json.dumps({"a": total, "b": 789})),), "tool_calls", usage)
             return LLMResponse(f"{total} [CQ:at,qq=123]", (), "stop", usage)
+
+        async def chat_wakeup(self, envelope, history, turn_messages, tools):
+            current = envelope["current"]
+            task = current["text"]
+            rows = envelope["context"]
+            assert current["id"] == "current"
+            assert all(row["id"] != "current" for row in rows)
+            assert all(row["sender"].startswith("member_") for row in [*rows, current])
+            assert all(isinstance(row["mentions"], list) for row in [*rows, current])
+            if task == "d3-context-tool":
+                assert [row["text"] for row in rows] == ["d3-public-context-a", "d3-public-context-b"]
+                first, second = rows
+                assert first["sender"] == current["sender"] != second["sender"]
+                assert {"text", "image"} <= set(second["segment_types"])
+                assert current["reply_to"] == first["id"]
+                assert current["reply_status"] == "resolved"
+                assert current["mentions"] == ["bot"]
+                assert "reference" not in envelope
+                assert history == [
+                    {"role": "user", "content": "remember d3-own-memory"},
+                    {"role": "assistant", "content": "已记住。"},
+                ]
+                payload = json.dumps(envelope)
+                assert all(secret not in payload for secret in (
+                    "6677889900311", "6677889900312", "9876543210123",
+                    "d3-media-location", "d3-other-memory", "d3-other-group", "d3-private-memory",
+                ))
+                assert any(tool["function"]["name"] == "add" for tool in tools)
+                if not turn_messages:
+                    call = ToolCall("d3-add", "add", '{"a":579,"b":789}')
+                    return LLMResponse(None, (call,), "tool_calls", None, "d3-private-reasoning")
+                assert turn_messages[0]["reasoning_content"] == "d3-private-reasoning"
+                assert turn_messages[0]["tool_calls"][0]["id"] == turn_messages[1]["tool_call_id"] == "d3-add"
+                result = json.loads(turn_messages[1]["content"])["result"]["sum"]
+                return LLMResponse(str(result), (), "stop", None)
+            if task == "d3-quote-agent":
+                assert current["reply_to"] == "bot_reply" and current["reply_status"] == "resolved"
+                assert envelope["reference"] == {
+                    "id": "bot_reply", "sender": "bot", "source": "agent", "text": "已记住。",
+                }
+            if task == "d3-quote-natural":
+                assert current["mentions"] == ["bot"]
+                assert current["reply_to"] == "bot_reply" and current["reply_status"] == "resolved"
+                assert envelope["reference"] == {
+                    "id": "bot_reply", "sender": "bot", "source": "wakeup", "text": "自然请求完成。",
+                }
+            if task == "d3-hold":
+                assert all(row["text"] != "d3-arrived-during-inference" for row in rows)
+                if not turn_messages:
+                    self.resume.clear()
+                    logger.info("mock_turn_waiting")
+                    await self.resume.wait()
+                    return LLMResponse(None, (ToolCall("d3-hold-add", "add", '{"a":1,"b":2}'),), "tool_calls", None)
+                assert json.loads(turn_messages[-1]["content"])["result"]["sum"] == 3
+            if task == "d3-model-error":
+                raise ValueError("d3-private-provider-error")
+            if task == "d3-timeout":
+                raise TimeoutError("d3-private-provider-error")
+            if task == "d3-cancel":
+                raise asyncio.CancelledError
+            if task == "d3-check-empty-history":
+                assert not history
+            return LLMResponse("自然请求完成。", (), "stop", None)
 
         async def aclose(self):
             pass
@@ -1310,3 +1391,350 @@ async def test_group_context_shutdown_clears_remaining_groups(tmp_path):
     assert (cleared["cache_groups"], cleared["messages"], cleared["chars"]) == ("0", "0", "0")
     assert cleared["chat_ref"] == created["chat_ref"]
     assert "d2-shutdown-body" not in log
+
+
+@asynccontextmanager
+async def run_wakeup_server(log_file, *, settings=None, social_mode="enabled"):
+    options = {
+        "SOCIAL_CONTEXT_ENABLED": "true",
+        "SOCIAL_WAKEUP_ENABLED": "true",
+        "SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST": f"{SOCIAL_GROUP},{SECOND_SOCIAL_GROUP}",
+    }
+    options.update(settings or {})
+    async with run_group_context_server(log_file, social_mode=social_mode, settings=options) as url:
+        yield url
+
+
+def wakeup_event(
+    task, message_id, *, group=SOCIAL_GROUP, user=USER_ID, bot=BOT_ID, mention=None, reply_to=None,
+):
+    event = onebot_message_event(task, message_id, group, user, bot_id=bot)
+    if mention is not None:
+        event["message"].insert(0, {"type": "at", "data": {"qq": str(mention)}})
+    if reply_to is not None:
+        event["message"].insert(0, {"type": "reply", "data": {"id": str(reply_to)}})
+    return event
+
+
+async def wakeup_turn(websocket, log_file, event, *, message_id):
+    offset = len(log_file.read_text())
+    await websocket.send(json.dumps(event, ensure_ascii=False))
+    request, reply = await receive_onebot_reply(websocket, event)
+    await acknowledge_onebot(websocket, request, message_id=message_id)
+    log = await wait_for_social_events(log_file, offset, event["message_id"])
+    return reply, log
+
+
+def wakeup_records(log):
+    return [
+        dict(field.split("=", 1) for field in line.split()[1:])
+        for line in log.splitlines()
+        if line.startswith("social_wakeup ")
+    ]
+
+
+def registered_bot_messages(log):
+    return [line for line in log.splitlines() if line.startswith("bot_message event=registered ")]
+
+
+async def wait_for_test_log(log_file, needle, *, offset=0):
+    async with asyncio.timeout(3):
+        while needle not in log_file.read_text()[offset:]:
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize(("social_mode", "settings"), [
+    ("disabled", {}),
+    ("enabled", {"SOCIAL_CONTEXT_ENABLED": "false"}),
+    ("enabled", {"SOCIAL_WAKEUP_ENABLED": "false"}),
+    ("enabled", {"SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST": ""}),
+    ("enabled", {"SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST": str(SECOND_SOCIAL_GROUP)}),
+    ("enabled", {"SOCIAL_WAKEUP_TRANSFER_GROUP_ALLOWLIST": "d3-invalid-private-config"}),
+    ("enabled", {"SOCIAL_WAKEUP_MENTION": "false"}),
+    ("enabled", {"_fixture_agent_enabled": "false"}),
+])
+async def test_wakeup_requires_both_local_storage_and_explicit_transfer_permission(tmp_path, social_mode, settings):
+    log_file = tmp_path / "wakeup.log"
+    async with run_wakeup_server(
+        log_file, social_mode=social_mode, settings=settings,
+    ) as url, social_websocket(url) as websocket:
+        event = wakeup_event("d3-denied-private-body", 3001, mention=BOT_ID)
+        log = await receive_social_event_log(websocket, log_file, event)
+        await assert_no_social_api(websocket)
+        assert "agent_model " not in log
+        assert not registered_bot_messages(log)
+        assert event["raw_message"] not in log
+        assert "d3-invalid-private-config" not in log_file.read_text()
+
+
+async def test_wakeup_requires_structured_bot_mention_or_trusted_reference(tmp_path):
+    log_file = tmp_path / "wakeup.log"
+    settings = {"SOCIAL_DEDUP_MAX_ENTRIES": "1"}
+    async with run_wakeup_server(log_file, settings=settings) as url, social_websocket(url) as websocket:
+        media = wakeup_event("", 3107, mention=BOT_ID)
+        media["message"].append({"type": "image", "data": {"file": "d3-media-only-private"}})
+        ignored = [
+            wakeup_event("普通消息 d3-private-ordinary", 3101),
+            wakeup_event("测试助手 d3-private-nickname", 3102),
+            wakeup_event(f"[CQ:at,qq={BOT_ID}] d3-private-fake-tag", 3103),
+            wakeup_event("d3-private-other-member", 3104, mention=USER_ID + 100),
+            wakeup_event("d3-private-at-all", 3105, mention="all"),
+            wakeup_event("  ", 3106, mention=BOT_ID),
+            media,
+            wakeup_event("d3-private-self", 3108, user=BOT_ID, mention=BOT_ID),
+            wakeup_event("d3-private-chat", 3109, group=None, mention=BOT_ID),
+            wakeup_event("d3-unknown-group", 3110, group=SOCIAL_GROUP + 50, mention=BOT_ID),
+        ]
+        for event in ignored:
+            log = await receive_social_event_log(websocket, log_file, event)
+            assert "agent_model " not in log
+        await assert_no_social_api(websocket)
+        assert "d3-private-" not in log_file.read_text()
+        assert "d3-media-only-private" not in log_file.read_text()
+
+        event = wakeup_event("d3-basic", 3111, mention=BOT_ID)
+        reply, log = await wakeup_turn(websocket, log_file, event, message_id=83111)
+        assert reply == "自然请求完成。"
+        [record] = wakeup_records(log)
+        assert record["source"] == "mention" and record["reason"] == "dispatched"
+        assert record["chat_ref"] == social_records(log)[0]["chat_ref"]
+        assert int(record["revision"]) > 0
+        assert log.count("agent_model ") == 1
+        assert len(registered_bot_messages(log)) == 1
+        assert "status=committed" in log
+        assert "d3-basic" not in log
+
+        duplicate_log = await receive_social_event_log(websocket, log_file, event)
+        assert [row["status"] for row in social_records(duplicate_log)] == ["duplicate"]
+        assert "agent_model " not in duplicate_log
+        assert not registered_bot_messages(duplicate_log)
+        await assert_no_social_api(websocket)
+
+        # A new event evicts the trigger from D1 but not from the live D2 window.
+        filler = wakeup_event("d3-window-filler", 3112)
+        await receive_social_event_log(websocket, log_file, filler)
+        replay_log = await receive_social_event_log(websocket, log_file, event)
+        assert [row["status"] for row in social_records(replay_log)] == ["accepted"]
+        assert [row["event"] for row in group_context_records(replay_log)] == ["duplicate"]
+        assert "agent_model " not in replay_log
+        assert not registered_bot_messages(replay_log)
+        await assert_no_social_api(websocket)
+
+
+async def test_wakeup_context_redacts_member_ids_keeps_history_local_and_runs_tools(tmp_path):
+    log_file = tmp_path / "wakeup.log"
+    owner, other = 6677889900311, 6677889900312
+    async with run_wakeup_server(log_file) as url, social_websocket(url) as websocket:
+        assert await exchange_agent_turn(websocket, log_file, "remember d3-own-memory", 3201, SOCIAL_GROUP, owner) == "已记住。"
+        assert await exchange_agent_turn(websocket, log_file, "remember d3-other-memory", 3202, SOCIAL_GROUP, other) == "已记住。"
+        assert await exchange_agent_turn(websocket, log_file, "remember d3-private-memory", 3203, None, owner) == "已记住。"
+        first = wakeup_event("d3-public-context-a", 3204, user=owner)
+        second = wakeup_event("d3-public-context-b", 3205, user=other)
+        second["message"].append({"type": "image", "data": {"file": "d3-media-location"}})
+        cross_group = wakeup_event("d3-other-group", 3206, group=SECOND_SOCIAL_GROUP, user=owner)
+        for event in (first, second, cross_group):
+            log = await receive_social_event_log(websocket, log_file, event)
+            assert "agent_model " not in log
+        await assert_no_social_api(websocket)
+
+        trigger = wakeup_event("d3-context-tool", 3207, user=owner, mention=BOT_ID, reply_to=3204)
+        reply, log = await wakeup_turn(websocket, log_file, trigger, message_id=83207)
+        assert reply == "1368"
+        [record] = wakeup_records(log)
+        assert record["source"] == "mention" and record["context_messages"] == "2"
+        assert int(record["context_chars"]) == len("d3-public-context-a" + "d3-public-context-b")
+        assert int(record["context_bytes"]) > int(record["context_chars"])
+        assert log.count("agent_model ") == 2
+        assert "tool=add status=ok" in log
+        assert len(registered_bot_messages(log)) == 1
+        assert all(secret not in log for secret in (
+            "d3-context-tool", "d3-public-context", "d3-private-reasoning", str(owner), str(other), str(SOCIAL_GROUP),
+        ))
+
+        result = await exchange_agent_turn(websocket, log_file, "d3-check-history", 3208, SOCIAL_GROUP, owner)
+        assert result == "会话核对通过。"
+
+
+async def test_wakeup_trusted_replies_are_scoped_and_both_signals_start_once(tmp_path):
+    log_file = tmp_path / "wakeup.log"
+    async with run_wakeup_server(log_file) as url, social_websocket(url) as websocket:
+        manual = wakeup_event("/agent remember d3-manual-source", 3301, mention=BOT_ID)
+        reply, log = await wakeup_turn(websocket, log_file, manual, message_id=83301)
+        assert reply == "已记住。"
+        assert not wakeup_records(log) and len(registered_bot_messages(log)) == 1
+        assert not social_records(log)
+
+        fixed = wakeup_event("/help", 3302, mention=BOT_ID)
+        reply, log = await wakeup_turn(websocket, log_file, fixed, message_id=83302)
+        assert "/agent --reset" in reply
+        assert not wakeup_records(log) and not registered_bot_messages(log)
+
+        for event in (
+            wakeup_event("d3-untrusted-user", 3303, reply_to=3301),
+            wakeup_event("d3-untrusted-fixed", 3304, reply_to=83302),
+            wakeup_event("d3-untrusted-other-group", 3305, group=SECOND_SOCIAL_GROUP, reply_to=83301),
+            wakeup_event("", 3306, reply_to=83301),
+        ):
+            log = await receive_social_event_log(websocket, log_file, event)
+            assert "agent_model " not in log
+        async with social_websocket(url, BOT_ID + 17) as other_bot:
+            event = wakeup_event("d3-untrusted-other-bot", 3307, bot=BOT_ID + 17, reply_to=83301)
+            log = await receive_social_event_log(other_bot, log_file, event)
+            assert "agent_model " not in log
+            await assert_no_social_api(other_bot)
+        await assert_no_social_api(websocket)
+
+        event = wakeup_event("d3-quote-agent", 3308, reply_to=83301)
+        reply, log = await wakeup_turn(websocket, log_file, event, message_id=83308)
+        assert reply == "自然请求完成。"
+        [record] = wakeup_records(log)
+        assert record["source"] == "reply_to_bot"
+        assert log.count("agent_model ") == len(registered_bot_messages(log)) == 1
+
+        both = wakeup_event("d3-quote-natural", 3309, mention=BOT_ID, reply_to=83308)
+        reply, log = await wakeup_turn(websocket, log_file, both, message_id=83309)
+        assert reply == "自然请求完成。"
+        [record] = wakeup_records(log)
+        assert record["source"] == "mention"
+        assert log.count("agent_model ") == len(registered_bot_messages(log)) == 1
+        await assert_no_social_api(websocket)
+
+
+async def test_wakeup_expired_bot_reply_does_not_trigger_lookup_or_model(tmp_path):
+    log_file = tmp_path / "wakeup.log"
+    settings = {"SOCIAL_BOT_MESSAGE_TTL": "0.2", "SOCIAL_CONTEXT_MESSAGE_TTL": "0.5"}
+    async with run_wakeup_server(log_file, settings=settings) as url, social_websocket(url) as websocket:
+        original = wakeup_event("/agent remember d3-expired-registry", 3401)
+        reply, log = await wakeup_turn(websocket, log_file, original, message_id=83401)
+        assert reply == "已记住。"
+        assert len(registered_bot_messages(log)) == 1
+        await wait_for_test_log(log_file, "bot_message event=expired")
+
+        event = wakeup_event("d3-reference-after-ttl", 3402, reply_to=83401)
+        log = await receive_social_event_log(websocket, log_file, event)
+        assert "agent_model " not in log
+        assert not registered_bot_messages(log)
+        await assert_no_social_api(websocket)
+
+
+async def release_wakeup_test_turn(websocket, log_file, pending, *, release_id):
+    offset = len(log_file.read_text())
+    release = wakeup_event("/agent release", release_id, group=None, user=USER_ID + 8)
+    await websocket.send(json.dumps(release))
+    replies = {}
+    for _ in range(2):
+        request = json.loads(await asyncio.wait_for(websocket.recv(), timeout=3))
+        assert request["action"] == "send_msg"
+        params = request["params"]
+        kind = params["message_type"]
+        event = release if kind == "private" else pending
+        assert params["user_id"] == event["user_id"]
+        assert params.get("group_id") == event.get("group_id")
+        replies[kind] = "".join(segment["data"]["text"] for segment in params["message"])
+        await acknowledge_onebot(websocket, request, message_id=event["message_id"] + 100_000)
+    assert replies["private"] == "独立会话完成"
+    log = await wait_for_social_events(log_file, offset, pending["message_id"], release_id)
+    return replies["group"], log
+
+
+async def test_wakeup_and_manual_share_group_slot_and_keep_snapshot_while_waiting(tmp_path):
+    log_file = tmp_path / "wakeup.log"
+    async with run_wakeup_server(log_file) as url, social_websocket(url) as websocket:
+        manual = wakeup_event("/agent hold", 3501)
+        offset = len(log_file.read_text())
+        await websocket.send(json.dumps(manual))
+        await wait_for_test_log(log_file, "mock_turn_waiting", offset=offset)
+        natural_busy = wakeup_event("d3-busy-natural", 3502, user=USER_ID + 1, mention=BOT_ID)
+        reply, log = await wakeup_turn(websocket, log_file, natural_busy, message_id=83502)
+        assert "正忙" in reply
+        assert "agent_model " not in log and "reason=busy" in log
+        assert "status=committed" not in log and not registered_bot_messages(log)
+        reply, log = await release_wakeup_test_turn(websocket, log_file, manual, release_id=3503)
+        assert reply == "第一轮完成"
+        assert len(registered_bot_messages(log)) == 1
+
+        natural = wakeup_event("d3-hold", 3504, mention=BOT_ID)
+        offset = len(log_file.read_text())
+        await websocket.send(json.dumps(natural))
+        await wait_for_test_log(log_file, "mock_turn_waiting", offset=offset)
+
+        ordinary = wakeup_event("d3-arrived-during-inference", 3505, user=USER_ID + 2)
+        ordinary_log = await receive_social_event_log(websocket, log_file, ordinary)
+        [appended] = group_context_records(ordinary_log)
+        assert appended["event"] == "appended"
+        assert "agent_model " not in ordinary_log
+        await assert_no_social_api(websocket)
+
+        manual_busy = wakeup_event("/agent hold", 3506, user=USER_ID + 3)
+        reply, log = await wakeup_turn(websocket, log_file, manual_busy, message_id=83506)
+        assert "正忙" in reply
+        assert "agent_model " not in log and "reason=busy" in log
+        assert "status=committed" not in log and not registered_bot_messages(log)
+        reply, log = await release_wakeup_test_turn(websocket, log_file, natural, release_id=3507)
+        assert reply == "自然请求完成。"
+        assert "tool=add status=ok" in log
+        assert len(registered_bot_messages(log)) == 1
+        assert "d3-arrived-during-inference" not in log_file.read_text()
+
+
+@pytest.mark.parametrize(("status", "retcode", "message_id", "delivery"), [
+    ("failed", 1404, 83601, "failed"),
+    ("async", 1, 83601, "unconfirmed"),
+    ("ok", 1, 83601, "unconfirmed"),
+    ("ok", 0, "83601", "unconfirmed"),
+    ("ok", 0, None, "unconfirmed"),
+])
+async def test_wakeup_unverified_delivery_neither_registers_nor_commits(
+    tmp_path, status, retcode, message_id, delivery,
+):
+    log_file = tmp_path / "wakeup.log"
+    async with run_wakeup_server(log_file) as url, social_websocket(url) as websocket:
+        trigger = wakeup_event("d3-ack-failure", 3601, mention=BOT_ID)
+        offset = len(log_file.read_text())
+        await websocket.send(json.dumps(trigger))
+        request, reply = await receive_onebot_reply(websocket, trigger)
+        assert reply == "自然请求完成。"
+        await websocket.send(json.dumps({
+            "status": status, "retcode": retcode, "data": {"message_id": message_id},
+            "echo": request["echo"], "message": "d3-private-api-error",
+        }))
+        log = await wait_for_social_events(log_file, offset, trigger["message_id"])
+        assert re.search(rf"agent_delivery .+ status={delivery}", log)
+        assert "agent_history " in log and "status=committed" not in log
+        assert not registered_bot_messages(log) and "d3-private-api-error" not in log
+
+        quote = wakeup_event("d3-quote-unverified", 3602, reply_to=83601)
+        log = await receive_social_event_log(websocket, log_file, quote)
+        assert "agent_model " not in log
+        await assert_no_social_api(websocket)
+        fresh = wakeup_event("d3-check-empty-history", 3603, mention=BOT_ID)
+        reply, log = await wakeup_turn(websocket, log_file, fresh, message_id=83603)
+        assert reply == "自然请求完成。"
+        assert len(registered_bot_messages(log)) == 1
+
+
+@pytest.mark.parametrize(("task", "message"), [
+    ("d3-model-error", "模型调用失败"),
+    ("d3-timeout", "超时"),
+    ("d3-cancel", None),
+])
+async def test_wakeup_model_failures_release_the_group_without_committing(tmp_path, task, message):
+    log_file = tmp_path / "wakeup.log"
+    async with run_wakeup_server(log_file) as url, social_websocket(url) as websocket:
+        trigger = wakeup_event(task, 3701, mention=BOT_ID)
+        if message is None:
+            offset = len(log_file.read_text())
+            await websocket.send(json.dumps(trigger))
+            await wait_for_test_log(log_file, "reason=cancelled", offset=offset)
+            log = log_file.read_text()[offset:]
+            await assert_no_social_api(websocket)
+        else:
+            reply, log = await wakeup_turn(websocket, log_file, trigger, message_id=83701)
+            assert message in reply
+        assert not registered_bot_messages(log) and "status=committed" not in log
+        assert "d3-private-provider-error" not in log
+
+        fresh = wakeup_event("d3-check-empty-history", 3702, mention=BOT_ID)
+        reply, log = await wakeup_turn(websocket, log_file, fresh, message_id=83702)
+        assert reply == "自然请求完成。"
+        assert len(registered_bot_messages(log)) == 1
