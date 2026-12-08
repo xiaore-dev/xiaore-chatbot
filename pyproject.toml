@@ -8,8 +8,12 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "httpx2>=2.18.0",
     "nonebot-adapter-onebot>=2.4.6",
     "nonebot2[fastapi]>=2.5.0",
+    "openai>=3.65.0",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
 ]
 
 [project.scripts]

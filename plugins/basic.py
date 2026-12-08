@@ -1,9 +1,10 @@
-from datetime import datetime
 from time import monotonic
 
 from nonebot import get_driver, on_command
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
 from nonebot.params import CommandArg
+
+from chatbot.entertainment import current_time
 
 
 help_cmd = on_command("help", priority=10, block=True)
@@ -21,10 +22,6 @@ async def record_startup_time():
     started_at = monotonic()
 
 
-def current_time() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
 @help_cmd.handle()
 async def handle_help():
     await help_cmd.finish(
@@ -33,7 +30,14 @@ async def handle_help():
         "/help - 查看帮助\n"
         "/time - 查看当前时间\n"
         "/echo <内容> - 复读纯文本\n"
-        "/status - 查看运行状态和时长"
+        "/status - 查看运行状态和时长\n"
+        "/luck - 查询今日人品\n"
+        "/dice [NdM] - 掷骰子，默认 1d6\n"
+        "/coin - 抛硬币\n"
+        "/choose <选项> - 用空格或竖线分隔选项\n"
+        "/moyu - 随机获取摸鱼语录\n"
+        "/猜拳 [石头|剪刀|布] - 玩一局石头剪刀布\n"
+        "/agent <任务内容> - 使用 Agent（需启用）"
     )
 
 

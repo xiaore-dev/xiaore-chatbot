@@ -1,8 +1,20 @@
 # 测试计划
 
+## 已执行的自动化验证
+
+使用 `uv run --locked pytest -v` 执行全量测试。Stage A 开发前通过 43 项。Stage A 复测和 Stage B 基线均通过 131 项，包括 86 项单元测试和 45 项集成测试。Stage B 复测通过 167 项，包括 109 项单元测试和 58 项集成测试。各次运行的失败和跳过均为 0。
+
 | 范围 | 验收标准 |
 | --- | --- |
-| 指令 | `/hello` 返回原问候。`/help` 仅列出五条已实现指令。`/time` 返回有效且格式正确的本机日期时间。`/echo` 返回中英文纯文本，空白参数显示用法。`/status` 返回状态、日期时间和非负运行时长。未知指令无回复。 |
+| 基础指令 | `/hello` 返回原问候。`/help` 准确列出当前十一条已实现指令，含 `/猜拳`。`/time` 返回有效且格式正确的本机日期时间。`/echo` 返回中英文纯文本，空白参数显示用法。`/status` 返回状态、日期时间和非负运行时长。未知指令无回复。 |
+| `/luck` | 固定日期和用户 ID 获得确定性结果。覆盖上海午夜、分段称号边界、相同用户在私聊和两个群聊的回复一致性，以及多余参数的用法提示。 |
+| `/dice` | 覆盖默认规格、自定义规格、上下界及异常输入。可控随机源验证逐颗抽样，WebSocket 回复核验各骰点数及总和。 |
+| `/coin` | 可控随机源验证两面都能返回及独立抽样。有多余参数时显示用法。 |
+| `/choose` | 验证空白和竖线分隔、选项清理、上下界、非法输入及从去重后选项随机抽样。CQ 码样式的选项以纯文本返回。 |
+| `/moyu` | 验证语录数据、随机选取与不同工作目录下的路径解析。缺失文件、无效 JSON、空集、字段异常及重复记录均须报错。 |
+| Stage A 路由 | 使用真实本地 WebSocket 构造私聊及群聊事件，验证五条指令的正常输入和错误提示、`send_msg` 目标及 API 回执。机器人自身消息、普通消息及未知命令保持静默。 |
+| `/猜拳` 单元测试 | 覆盖全部九种手势组合及胜、负、平局文案。检查三种合法手势、首尾空白、空参数、非法和多余参数。用可控随机源核验抽样范围及调用次数。 |
+| `/猜拳` 集成测试 | 验证私聊和群聊的出拳及结果、空参数规则说明和非法输入提示，并覆盖群聊参数携带非文本消息段。机器人自身消息和未知指令保持静默。 |
 | 模拟客户端 | 私聊事件能通过 OneBot V11 模型校验，消息 ID 递增，消息段按顺序转为可读文本，回执与请求的 `echo` 一致。命令行能解析模式、地址和超时，连接关闭与超时有明确结果。 |
 | 集成 | 模拟客户端通过真实本地 WebSocket 触发 Adapter、Matcher、Handler 和 `send_msg`，可在同一连接上多轮交互，`/exit`、EOF 和 Ctrl+C 正常退出。Ctrl+C 测试还检查终端状态恢复。 |
 | 超时回归 | 交互模式输入 `nihao` 后提示无回复，接着在同一连接上执行 `/hello`。单次模式等待回复超时应以非零退出码结束。迟到回复应得到正确的 API 回执且与后续输入保持独立。连接异常与 API 调用失败应输出各自的错误提示。 |
@@ -10,16 +22,177 @@
 ```sh
 uv run --locked pytest -v
 uv run --locked pytest -v tests/test_mock_onebot.py
+uv run --locked pytest -v tests/test_luck_coin.py tests/test_dice_choose.py tests/test_moyu.py
+uv run --locked pytest -v tests/test_rps.py
 uv run --locked pytest -v tests/test_integration.py
 ```
 
-单元测试使用替身 WebSocket。集成测试绑定系统分配的环回端口，等待服务明确就绪后连接，不使用现有的 `8090` 服务。时间断言检查格式和字段，未知指令使用有界的接收等待。
+模拟客户端单元测试使用替身 WebSocket。集成测试在独立进程绑定系统分配的环回端口，等待服务明确就绪后连接。未知指令使用有界的接收等待。自动化测试无需真实 QQ 或外部网络。
+
+## Agent Stage A ReAct Core 验收
+
+开发前 `uv run --locked pytest -q` 通过 247 项，包括 167 项机器人和 80 项 Agent 客户端相关测试，失败和跳过均为 0。ReAct 测试使用异步模型替身，客户端测试及 SDK 到执行循环的集成验证使用内存模拟传输。测试环境无需配置真实 API Key 或可用的模型服务。
+
+初次离线验收使用 `uv run --locked pytest -q`，298 项通过，失败和跳过均为 0。
+
+| 全量复测范围 | 通过 |
+| --- | ---: |
+| 新增 ReAct 测试（含 SDK 接入） | 35 |
+| 新增工具注册表测试 | 16 |
+| 原有 Agent 配置及客户端 | 80 |
+| 原有机器人用例 | 167 |
+
+| 范围 | 验收标准 |
+| --- | --- |
+| 执行闭环 | 覆盖纯文本、单工具、多轮工具和同一响应中的多条顺序调用。核对 assistant 消息以及对应 `tool_call_id` 的实际结构化回执。 |
+| 工具注册和执行 | 拒绝重复注册、未知工具、未授权工具、非法 JSON 和类型错误。核对 schema 与实际参数模型、工具异常或超时回执。 |
+| 终止和预算 | 覆盖模型异常和超时、总超时、模型调用和工具尝试预算耗尽、无效响应和空回复。工具错误计入预算，取消沿调用链传播。 |
+| 状态和日志 | 核对多次运行的消息隔离、预算重置、工具绑定以及日志中的状态、计数、耗时与敏感数据省略。 |
+| 机器人回归 | 运行基础指令、娱乐指令、猜拳、模拟客户端和本地 OneBot V11 集成的全部历史用例。 |
+
+```sh
+uv run --locked pytest -v tests/test_agent_react.py tests/test_agent_tool_registry.py
+uv run --locked pytest -v tests/test_agent_*.py
+uv run --locked pytest -v
+uv lock --check --offline --no-cache
+git diff --check
+```
+
+### MiniMax-M3.1-Flash 真实模型验收
+
+2026-12-08 使用 MiniMax 国内开放平台的 OpenAI 兼容端点 `https://api.minimax.cn/v1/chat/completions`。实际请求及响应的模型 ID 均为 `MiniMax-M3.1-Flash`。沿用本地 `.env` 的 30 秒单次请求超时及零 SDK 重试，正常用例使用默认回合预算。复用 README 的 `OpenAICompatibleClient`、`ReActEngine` 和已注册的 `add`，在联调时用 SDK 的 HTTP 钩子检查请求与响应，记录状态、工具参数和回执值。[配置与单工具复测](../README.md#接入-minimax-m31-flash) · [MiniMax OpenAI 兼容协议](https://platform.minimax.cn/docs/api-reference/text-openai-api)
+
+| 真实用例 | 请求与执行轨迹 | 终止 |
+| --- | --- | --- |
+| 基础对话 | 请求一次，未声明或执行工具。响应含 `reasoning_content`，最终文本为 `联调成功`。 | `completed / final_reply` |
+| 单工具 | 请求 1 返回 `add(123, 456)`。请求 2 携带该 assistant 消息与匹配调用 ID 的成功回执 `{"ok":true,"result":{"sum":579}}`，返回 `579`。 | `completed / final_reply` |
+| 连续工具调用 | 请求 1 返回 `add(123, 456)`，结果 `579`。请求 2 带回首个回执，模型以该结果作为下一次调用的 `a`，返回 `add(579, 789)`，结果 `1368`。请求 3 带回两组 assistant 与 tool 消息，返回 `1368`。 | `completed / final_reply` |
+| 含推理的连续调用 | 用数位谜题求各加数。三个加数的数位分别连续递增，数位平方和依次为 14、77、194。模型执行同样两次加法。两次 `tool_calls` 响应均包含非空 `reasoning_content`，下一次请求逐字保留该字段，工具回执分别为 `579` 与 `1368`。第三次请求返回 `1368`。 | `completed / final_reply` |
+| 模型调用预算 | 单次用例设 `TurnBudget(max_model_calls=1)`。只发送一次模型请求，成功执行一次 `add`，没有发出续传请求，`reply=None`。 | `budget_exhausted / model_budget` |
+
+以上真实请求均返回 HTTP 200。工具轮次的 `finish_reason=tool_calls`，最终文本轮次为 `stop`。逐轮核对了 assistant 的 `content` 和 `tool_calls`（ID、函数名和 JSON 参数字符串），以及对应的 `tool_call_id` 和实际工具结果。简单加法的工具响应未包含 `reasoning_content`，续传请求也省略该字段。首次验收探针把它当成必填字段而误报，按字段实际返回情况修正检查后复测通过。含推理用例验证了非空值的实际续传。记录仅保留字段是否存在及校验结果，省略原始调用 ID、推理原文和凭据。
+
+### 2026-12-08 离线回归
+
+| 检查 | 结果 |
+| --- | --- |
+| Agent 专项 `uv run --locked pytest -v tests/test_agent_config.py tests/test_agent_llm_client.py tests/test_agent_react.py tests/test_agent_tool_registry.py` | 132 通过，0 失败，0 跳过。包含当前工作区已有的 MiniMax SDK 模拟传输用例。 |
+| 全量 `uv run --locked pytest -v` | 299 通过，0 失败，0 跳过。包含 167 项机器人回归。 |
+| `uv lock --check --offline --no-cache` | 通过。 |
+
+Mock 覆盖模型与工具预算、请求与回合及单工具超时、401/403 认证与权限错误、500/503 服务端错误、异常转换、取消和正常终止。真实服务仅用于上表中的成功请求及调用预算验证。Agent Stage A 满足技术验收条件，停在本阶段等待人工确认。
+
+## LLM Client 前置验收记录
+
+客户端开发前，`uv run --locked pytest -v` 通过 167 项，包括 109 项单元测试和 58 项集成测试，失败和跳过均为 0。下表为该次开发的历史验收结果。
+
+| 执行范围 | 通过 | 失败 | 跳过 |
+| --- | ---: | ---: | ---: |
+| 客户端专项 | 80（配置 44，客户端 36） | 0 | 0 |
+| 当时全量 | 247（单元 189，集成 58） | 0 | 0 |
+
+| 范围 | 验收标准 |
+| --- | --- |
+| 配置 | 默认关闭，启用时校验必需字段、地址、超时及重试。验证本地地址和凭据脱敏。 |
+| SDK 请求 | 核对模型和 Base URL、消息角色、工具声明和缺省选项。验证输入不变、SDK 重试配置及资源关闭。 |
+| SDK 响应 | 核对纯文本、单条及多条工具调用、调用顺序和原始参数。核对空文本、可选用量、结束原因和 assistant 消息重建。 |
+| 失败处理 | 模拟连接、超时、认证或权限、限流、请求、服务端与结构错误。核对取消传播和异常输出脱敏。 |
+| 机器人回归 | 现有娱乐指令、基础指令、猜拳、启动及 `/help` 沿用原用例。 |
+
+```sh
+uv run --locked pytest -v tests/test_agent_config.py tests/test_agent_llm_client.py
+uv run --locked pytest -v
+git diff --check
+```
+
+## Stage A 本地人工验收
+
+在项目根目录的第一个终端启动独立测试实例。进程在临时目录初始化测试配置，使用项目的插件加载配置，并在系统分配的环回端口监听。
+
+```sh
+uv run --locked python - <<'PY'
+import os
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import nonebot
+import uvicorn
+from nonebot.adapters.onebot.v11 import Adapter
+
+project_root = Path.cwd()
+with TemporaryDirectory(prefix="chatbot-acceptance-") as workdir:
+    os.chdir(workdir)
+    nonebot.init(
+        driver="~fastapi", command_start={"/"}, command_sep={"."}, log_level="INFO",
+        onebot_v11_access_token=None, onebot_v11_secret=None,
+        onebot_v11_ws_urls=set(), onebot_v11_api_roots={},
+    )
+    nonebot.get_driver().register_adapter(Adapter)
+    os.chdir(project_root)
+    sys.path.insert(0, str(project_root))
+    nonebot.load_from_toml("pyproject.toml")
+    uvicorn.run(nonebot.get_asgi(), host="127.0.0.1", port=0)
+PY
+```
+
+在第二个终端输入 Uvicorn 日志中 `http://127.0.0.1` 后的端口号，然后启动私聊模拟客户端。
+
+```sh
+read -r -p '测试实例端口：' CHATBOT_TEST_PORT
+CHATBOT_TEST_URL="ws://127.0.0.1:${CHATBOT_TEST_PORT}/onebot/v11/ws"
+uv run --locked python tests/mock_onebot.py --url "$CHATBOT_TEST_URL" --interactive --timeout 3
+```
+
+依次输入以下命令。应看到当前十一条指令的帮助、人品结果、合法骰子点数与总和、正面或反面、给定选项之一，以及语录。三条非法命令应分别提示用法。
+
+```text
+/help
+/luck
+/dice
+/dice 3d10
+/coin
+/choose 在家写代码|出去看电影
+/moyu
+/dice 11d6
+/coin 正面
+/choose 火锅|火锅
+/exit
+```
+
+交互客户端每轮使用不同的模拟用户 ID。若要本地观察同一用户同日重复查询的结果，可退出交互模式后单独执行两次下面的命令。每次新连接的首轮使用同一模拟用户，上海时区同一天的两次回复应相同。
+
+```sh
+uv run --locked python tests/mock_onebot.py --url "$CHATBOT_TEST_URL" "/luck"
+uv run --locked python tests/mock_onebot.py --url "$CHATBOT_TEST_URL" "/luck"
+```
+
+完成后在第一个终端按 Ctrl+C 关闭测试实例。
+
+## Stage B 本地人工验收
+
+复用上面的独立测试实例和私聊模拟客户端启动命令。进入交互模式后依次发送以下消息。[独立实例启动命令](#stage-a-本地人工验收)
+
+```text
+/help
+/猜拳
+/猜拳 石头
+/猜拳 剪刀
+/猜拳 布
+/猜拳    石头
+/猜拳 木头
+/猜拳 石头 剪刀
+/猜拳王
+/exit
+```
+
+`/help` 应显示十一条指令。空参数应展示规则和三个合法指令。每次合法出拳应显示双方手势和对应结果。非法手势和多余参数应提示用法。`/猜拳王` 应保持静默，等待模拟客户端显示超时后再退出。
 
 ## 模拟客户端人工复验
 
 启动独立测试实例，按 README 中的命令检查单次模式、交互模式和 Ctrl+C。交互模式可设置 `--timeout 1`，依次输入 `nihao`、`/hello` 和 `/exit`，在每条输入之间等待提示或回复。当前每轮使用独立的模拟 `user_id`。
 
-## 真实 QQ 私聊验收
+## 真实 QQ 私聊与群聊验收
 
 | 证据或验收项 | 状态 |
 | --- | --- |
@@ -28,3 +201,12 @@ uv run --locked pytest -v tests/test_integration.py
 | `/hello`、`/time` 的 Matcher、Handler 和 `send_msg` API 调用 | 据已有服务端联调记录，已完成。 |
 | 手机 QQ 私聊界面收到 `/hello`、`/time` 的回复 | 待用户确认。 |
 | `/help`、`/echo`、`/status` 的真实 QQ 私聊收发 | 待验证。验收时依照上表的指令标准核对回复。 |
+| `/luck`、`/dice`、`/coin`、`/choose`、`/moyu` 的真实 QQ 功能体验 | 用户反馈体验正常。各聊天场景及多余参数、无效骰子、重复选项等专项结果待记录。 |
+| 同一 QQ 用户的人品结果跨会话和重启保持一致 | 待人工确认。同一天用同一账号在私聊和群聊发送 `/luck`。如果重启验收实例，重启后再比较整条回复。 |
+| `/猜拳` 的真实 QQ 私聊和群聊 | 待人工验收。分别在私聊和群聊用 Stage B 的指令核对帮助、规则、双方手势、胜负判定、用法提示和未知命令静默。 |
+
+## Stage C～F 后续测试
+
+游戏 Stage C～F 暂停，以下为恢复开发后的验收范围。
+
+规划覆盖两种多轮游戏的会话生命周期、超时、并发与隔离，私聊快捷输入与群聊指令路由，固定身份客户端多轮通信和旧客户端超时恢复。Stage F 将运行八条新增指令及 v0.0.1 的完整回归。[版本需求](PRD_v0.0.2.md#stage-f-集成验收规划)

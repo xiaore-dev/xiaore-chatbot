@@ -9,17 +9,24 @@ import re
 import signal
 import sys
 from tempfile import TemporaryDirectory
+from zoneinfo import ZoneInfo
 
 import pytest
 import pytest_asyncio
+from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from mock_onebot import ReplyTimeout, connect_client
+from mock_onebot import BOT_ID, USER_ID, ReplyTimeout, build_message_event, connect_client
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 NO_REPLY_NOTICE = "机器人未回复，可能没有匹配到指令"
 INPUT_PROMPT = "你> ".encode()
+RPS_INSTRUCTIONS = (
+    "✊ 石头剪刀布\n\n"
+    "选一种手势和我比一局。石头胜剪刀，剪刀胜布，布胜石头，相同则平局。\n"
+    "出拳方式：/猜拳 石头、/猜拳 剪刀、/猜拳 布"
+)
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 # 在单独的进程初始化 NoneBot，隔离运行配置及框架的全局 Driver 和 Matcher。
@@ -103,9 +110,13 @@ async def test_hello(bot_client):
 async def test_help_lists_only_supported_commands(bot_client):
     reply = await bot_client.exchange("/help")
     command_lines = reply.splitlines()[1:]
-    assert len(command_lines) == 5
+    assert len(command_lines) == 11
     entries = dict(line.split(" - ", 1) for line in command_lines)
-    assert set(entries) == {"/hello", "/help", "/time", "/echo <内容>", "/status"}
+    assert set(entries) == {
+        "/hello", "/help", "/time", "/echo <内容>", "/status",
+        "/luck", "/dice [NdM]", "/coin", "/choose <选项>", "/moyu",
+        "/猜拳 [石头|剪刀|布]",
+    }
     assert all(entries.values())
 
 
@@ -142,6 +153,177 @@ async def test_unknown_command_has_no_reply(bot_client):
 
     bot_client.timeout = normal_timeout
     assert await bot_client.exchange("/echo connection still works") == "connection still works"
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def onebot_socket(server_url):
+    async with connect(
+        server_url,
+        additional_headers={"X-Self-ID": str(BOT_ID), "X-Client-Role": "Universal"},
+        proxy=None,
+        open_timeout=3,
+        close_timeout=3,
+    ) as websocket:
+        yield websocket
+
+
+def onebot_message_event(command, message_id, group_id, user_id=USER_ID):
+    event = build_message_event(command, message_id, user_id)
+    if group_id is not None:
+        event.update(message_type="group", sub_type="normal", group_id=group_id)
+    return event
+
+
+async def exchange_onebot(websocket, event):
+    await websocket.send(json.dumps(event, ensure_ascii=False))
+    request = json.loads(await asyncio.wait_for(websocket.recv(), timeout=3))
+    assert request["action"] == "send_msg"
+    params = request["params"]
+    assert params["message_type"] == event["message_type"]
+    assert params["user_id"] == event["user_id"]
+    assert params.get("group_id") == event.get("group_id")
+    segments = params["message"]
+    assert segments and all(segment["type"] == "text" for segment in segments)
+
+    await websocket.send(json.dumps({
+        "status": "ok", "retcode": 0,
+        "data": {"message_id": event["message_id"] + 100},
+        "echo": request["echo"],
+    }))
+    return "".join(segment["data"]["text"] for segment in segments)
+
+
+@pytest.mark.parametrize("group_id", [None, 20001], ids=["private", "group"])
+@pytest.mark.parametrize(
+    ("command", "reply_pattern"),
+    [
+        ("/luck", r"今日人品：(?:100|[1-9]?\d)/100（[^）]+）\n.+\n宜：.+\n忌：.+"),
+        ("/luck tomorrow", r"用法：/luck[^\n]*"),
+        ("/dice", r"掷骰子（1d6）：[1-6]\n总点数：[1-6]"),
+        ("/dice 0d6", r"用法：/dice[\s\S]*"),
+        ("/coin", r"硬币结果：(正面|反面)"),
+        ("/coin 2", r"用法：/coin[^\n]*"),
+        ("/choose 火锅 烧烤 外卖", r"我选：(火锅|烧烤|外卖)"),
+        ("/choose 在家写代码| 出去看电影 || 在家写代码", r"我选：(在家写代码|出去看电影)"),
+        ("/choose [CQ:at,qq=10002]|[CQ:face,id=1]", r"我选：\[CQ:(at,qq=10002|face,id=1)\]"),
+        ("/choose", r"用法：/choose[\s\S]*"),
+        ("/moyu", r"摸鱼语录（(程序员|职场|生活|冷幽默)）\n.+"),
+        ("/moyu 生活", r"用法：/moyu[^\n]*"),
+    ],
+    ids=[
+        "luck", "luck-extra", "dice-default", "dice-invalid", "coin", "coin-extra",
+        "choose-space", "choose-pipe", "choose-literal-text", "choose-missing",
+        "moyu", "moyu-extra",
+    ],
+)
+async def test_stage_a_commands(onebot_socket, group_id, command, reply_pattern):
+    reply = await exchange_onebot(onebot_socket, onebot_message_event(command, 1, group_id))
+    assert re.fullmatch(reply_pattern, reply), reply
+
+
+async def test_dice_reports_each_roll_and_correct_total(onebot_socket):
+    event = onebot_message_event("/dice 3d10", 1, group_id=20001)
+    rolls, total = (await exchange_onebot(onebot_socket, event)).splitlines()
+    match = re.fullmatch(r"掷骰子（3d10）：([\d、]+)", rolls)
+    assert match
+    points = list(map(int, match[1].split("、")))
+    assert len(points) == 3
+    assert all(1 <= point <= 10 for point in points)
+    assert total == f"总点数：{sum(points)}"
+
+
+async def test_luck_is_shared_across_private_chat_and_groups(onebot_socket, entertainment_plugin):
+    luck = entertainment_plugin("luck")
+    shanghai = ZoneInfo("Asia/Shanghai")
+    start_day = datetime.now(shanghai).date()
+    replies = []
+    for message_id, group_id in enumerate((None, 20001, 20002, None), start=1):
+        event = onebot_message_event("/luck", message_id, group_id)
+        replies.append(await exchange_onebot(onebot_socket, event))
+
+    # 测试恰好跨过上海午夜时，允许查询使用两个自然日的结果。
+    end_day = datetime.now(shanghai).date()
+    assert set(replies) <= {
+        luck.format_luck(luck.daily_luck(USER_ID, day)) for day in (start_day, end_day)
+    }
+
+
+@pytest.mark.parametrize("group_id", [None, 20001], ids=["private", "group"])
+async def test_stage_a_ignores_self_messages_plain_text_and_unknown_commands(onebot_socket, group_id):
+    self_commands = ["/luck", "/dice", "/coin", "/choose 早睡|早起", "/moyu"]
+    scenarios = [(command, BOT_ID) for command in self_commands]
+    scenarios += [(command, USER_ID) for command in ("普通文本", "/luck_unknown", "/猜数字")]
+    for message_id, (command, user_id) in enumerate(scenarios, start=1):
+        event = onebot_message_event(command, message_id, group_id, user_id)
+        await onebot_socket.send(json.dumps(event, ensure_ascii=False))
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(onebot_socket.recv(), timeout=0.5)
+
+    event = onebot_message_event("/echo connection still works", len(scenarios) + 1, group_id)
+    assert await exchange_onebot(onebot_socket, event) == "connection still works"
+
+
+def assert_rps_round(reply, player_move):
+    opponent = re.search(r"^我的出拳：(石头|剪刀|布) ", reply, flags=re.MULTILINE)
+    assert opponent, reply
+    bot_move = opponent[1]
+    gestures = {"石头": "✊", "剪刀": "✌️", "布": "✋"}
+    winning_pairs = {("石头", "剪刀"), ("剪刀", "布"), ("布", "石头")}
+    if player_move == bot_move:
+        result = "平局！这回想到一块儿了。"
+    elif (player_move, bot_move) in winning_pairs:
+        result = "恭喜，你赢了！"
+    else:
+        result = "这局我赢啦，下局再战！"
+
+    assert reply == (
+        "✊ 石头剪刀布\n\n"
+        f"你的出拳：{player_move} {gestures[player_move]}\n"
+        f"我的出拳：{bot_move} {gestures[bot_move]}\n\n"
+        f"结果：{result}\n\n"
+        "再来一局？输入 /猜拳"
+    )
+
+
+@pytest.mark.parametrize("player_move", ["石头", "剪刀", "布"], ids=["rock", "scissors", "paper"])
+async def test_rps_private(bot_client, player_move):
+    reply = await bot_client.exchange(f"/猜拳  \t{player_move}  ")
+    assert_rps_round(reply, player_move)
+
+
+async def test_rps_group(onebot_socket):
+    event = onebot_message_event("/猜拳 布", 1, group_id=20001)
+    assert_rps_round(await exchange_onebot(onebot_socket, event), "布")
+
+
+@pytest.mark.parametrize("group_id", [None, 20001], ids=["private", "group"])
+@pytest.mark.parametrize(
+    "command", ["/猜拳", "/猜拳 锤子", "/猜拳 石头 布"], ids=["empty", "invalid", "extra"],
+)
+async def test_rps_instructions_for_empty_or_invalid_move(onebot_socket, group_id, command):
+    event = onebot_message_event(command, 1, group_id)
+    assert await exchange_onebot(onebot_socket, event) == RPS_INSTRUCTIONS
+
+
+async def test_rps_rejects_non_text_argument_segments(onebot_socket):
+    event = onebot_message_event("/猜拳 石头", 1, group_id=20001)
+    event["message"].append({"type": "face", "data": {"id": "14"}})
+    assert await exchange_onebot(onebot_socket, event) == RPS_INSTRUCTIONS
+
+
+@pytest.mark.parametrize("group_id", [None, 20001], ids=["private", "group"])
+async def test_rps_ignores_self_messages_and_unseparated_suffixes(onebot_socket, group_id):
+    scenarios = [("/猜拳 石头", BOT_ID), ("/猜拳王", USER_ID), ("/猜拳石头", USER_ID)]
+    for message_id, (command, user_id) in enumerate(scenarios, start=1):
+        event = onebot_message_event(command, message_id, group_id, user_id)
+        await onebot_socket.send(json.dumps(event, ensure_ascii=False))
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(onebot_socket.recv(), timeout=0.5)
+
+    event = onebot_message_event("/猜拳 石头", len(scenarios) + 1, group_id)
+    assert_rps_round(await exchange_onebot(onebot_socket, event), "石头")
 
 
 @asynccontextmanager
