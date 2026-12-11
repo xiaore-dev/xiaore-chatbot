@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1720" height="1190" viewBox="0 0 1720 1190" role="img" aria-labelledby="title desc">
+<title id="title">xiaore-chatbot 项目架构</title>
+<desc id="desc">QQ 通过 LLBot 和 OneBot V11 接入 NoneBot2。应用分为固定指令、真实 @ 或私聊触发的 Agent，以及获准群的普通群聊参与三条路径。统一 QQ 出站提供发送与回执确认，P5.2-A 只运行本地模拟。</desc>
+<defs>
+  <marker id="arrow" viewBox="0 0 8 8" markerWidth="7" markerHeight="7" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z" fill="#72849c"/></marker>
+  <marker id="blue-arrow" viewBox="0 0 8 8" markerWidth="7" markerHeight="7" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#4165a3"/></marker>
+  <marker id="teal-arrow" viewBox="0 0 8 8" markerWidth="7" markerHeight="7" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#33857b"/></marker>
+</defs>
+<style>
+ text { font-family: 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; }
+ .code { font-family: 'DejaVu Sans Mono', 'Noto Sans CJK SC', monospace; }
+</style>
+<rect x="0" y="0" width="1720" height="1190" rx="0" fill="#f7f9fc" stroke="none" stroke-width="1.5"/>
+<text x="60" y="66" font-size="41" font-weight="700" fill="#14243d" text-anchor="start">xiaore-chatbot 项目架构</text>
+<text x="62" y="101" font-size="19" font-weight="400" fill="#455973" text-anchor="start">QQ 机器人 · NoneBot2 · 手写 ReAct · 社交参与策略</text>
+<rect x="1407" y="42" width="253" height="47" rx="13" fill="#e8eff9" stroke="none" stroke-width="1.5"/>
+<text x="1533" y="72" font-size="17" font-weight="650" fill="#284f87" text-anchor="middle">开发阶段 v0.0.5 P5.2-A</text>
+<rect x="60" y="136" width="280" height="77" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="80" y="168" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">QQ 群聊与私聊</text>
+<text x="80" y="193" font-size="17" font-weight="400" fill="#455973" text-anchor="start">真实消息、指令及结构化 @</text>
+<rect x="386" y="136" width="263" height="77" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="406" y="168" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">LLBot</text>
+<text x="406" y="193" font-size="17" font-weight="400" fill="#455973" text-anchor="start">QQ 账号接入</text>
+<rect x="720" y="136" width="410" height="77" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="740" y="168" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">OneBot V11 Adapter</text>
+<text x="740" y="193" font-size="17" font-weight="400" fill="#455973" text-anchor="start">反向 WebSocket · 事件与 API 回执</text>
+<rect x="1181" y="136" width="479" height="77" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="1201" y="168" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">NoneBot2 Matcher / Handler</text>
+<text x="1201" y="193" font-size="17" font-weight="400" fill="#455973" text-anchor="start">FastAPI / Uvicorn · 按消息形态分发</text>
+<path d="M340 176 L386 176" fill="none" stroke="#72849c" stroke-width="2.1" stroke-linejoin="round" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M649 176 L720 176" fill="none" stroke="#72849c" stroke-width="2.1" stroke-linejoin="round" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M1130 176 L1181 176" fill="none" stroke="#72849c" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="60" y="265" width="340" height="607" rx="21" fill="#eff4fb" stroke="#d5e0ef" stroke-width="1.5"/>
+<rect x="83" y="288" width="5" height="29" rx="2" fill="#4165a3" stroke="none" stroke-width="1.5"/>
+<text x="99" y="308" font-size="26" font-weight="700" fill="#14243d" text-anchor="start">固定指令</text>
+<text x="377" y="307" font-size="15" font-weight="600" fill="#4165a3" text-anchor="end" class="code">plugins/</text>
+<rect x="424" y="265" width="510" height="607" rx="21" fill="#eef4ff" stroke="#ccd9f0" stroke-width="1.5"/>
+<rect x="447" y="288" width="5" height="29" rx="2" fill="#4165a3" stroke="none" stroke-width="1.5"/>
+<text x="463" y="308" font-size="26" font-weight="700" fill="#14243d" text-anchor="start">Agent 任务</text>
+<text x="911" y="307" font-size="15" font-weight="600" fill="#4165a3" text-anchor="end" class="code">plugins/agent.py</text>
+<rect x="958" y="265" width="702" height="607" rx="21" fill="#ebf6f4" stroke="#cae4df" stroke-width="1.5"/>
+<rect x="981" y="288" width="5" height="29" rx="2" fill="#33857b" stroke="none" stroke-width="1.5"/>
+<text x="997" y="308" font-size="26" font-weight="700" fill="#14243d" text-anchor="start">群聊社交</text>
+<text x="1637" y="307" font-size="15" font-weight="600" fill="#33857b" text-anchor="end" class="code">plugins/social.py</text>
+<path d="M1420 213 L1420 240 L230 240 L230 264" fill="none" stroke="#72849c" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M679 240 L679 264" fill="none" stroke="#72849c" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M1309 240 L1309 264" fill="none" stroke="#72849c" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="84" y="334" width="292" height="77" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="104" y="366" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">基础与娱乐指令</text>
+<text x="104" y="391" font-size="17" font-weight="400" fill="#455973" text-anchor="start">/help、/time、掷骰、猜拳等</text>
+<rect x="84" y="451" width="292" height="82" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="104" y="483" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">本地业务函数</text>
+<text x="104" y="508" font-size="17" font-weight="400" fill="#455973" text-anchor="start">entertainment.py · 静态资源</text>
+<path d="M230 411 L230 451" fill="none" stroke="#4165a3" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#blue-arrow)"/>
+<path d="M230 533 L230 907" fill="none" stroke="#4165a3" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#blue-arrow)"/>
+<rect x="448" y="334" width="462" height="77" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="468" y="366" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">私聊文本 / 群内真实 @</text>
+<text x="468" y="391" font-size="17" font-weight="400" fill="#455973" text-anchor="start">自然 @ 走 D3 授权与 D4 攒批 · 支持 /agent</text>
+<rect x="448" y="443" width="462" height="77" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="468" y="475" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">Agent 服务与任务队列</text>
+<text x="468" y="500" font-size="17" font-weight="400" fill="#455973" text-anchor="start">同群顺序执行 · 跨群并行 · 可选内存队列</text>
+<rect x="448" y="552" width="462" height="83" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="468" y="584" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">手写 ReAct</text>
+<text x="468" y="609" font-size="17" font-weight="400" fill="#455973" text-anchor="start">模型客户端 · 工具选择与执行预算</text>
+<rect x="448" y="711" width="209" height="80" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="468" y="743" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">会话历史</text>
+<text x="468" y="768" font-size="17" font-weight="400" fill="#455973" text-anchor="start">按群与发起用户隔离</text>
+<rect x="701" y="711" width="209" height="80" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="721" y="743" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">工具注册表</text>
+<text x="721" y="768" font-size="17" font-weight="400" fill="#455973" text-anchor="start">计算、时间、骰子等</text>
+<path d="M679 411 L679 443" fill="none" stroke="#4165a3" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#blue-arrow)"/>
+<path d="M679 520 L679 552" fill="none" stroke="#4165a3" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#blue-arrow)"/>
+<path d="M679 635 L679 907" fill="none" stroke="#4165a3" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#blue-arrow)"/>
+<path d="M614 635 L614 688 L552 688 L552 711" fill="none" stroke="#72849c" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5"/>
+<path d="M744 635 L744 688 L805 688 L805 711" fill="none" stroke="#72849c" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5"/>
+<text x="450" y="817" font-size="15" font-weight="400" fill="#455973" text-anchor="start">Agent 回复获确认后提交历史</text>
+<rect x="982" y="334" width="654" height="77" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="1002" y="366" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">D1 消息感知 → D2 群上下文</text>
+<text x="1002" y="391" font-size="17" font-weight="400" fill="#455973" text-anchor="start">独立群授权 · 标准化与去重 · 有界群聊上下文</text>
+<rect x="982" y="443" width="208" height="72" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="1002" y="475" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">开放求助 D5</text>
+<text x="1002" y="500" font-size="17" font-weight="400" fill="#455973" text-anchor="start">本地候选门控</text>
+<rect x="1205" y="443" width="208" height="72" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="1225" y="475" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">接话入口 P4</text>
+<text x="1225" y="500" font-size="17" font-weight="400" fill="#455973" text-anchor="start">窗口与续文资格</text>
+<rect x="1428" y="443" width="208" height="72" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="1448" y="475" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">本地观察 P1</text>
+<text x="1448" y="500" font-size="17" font-weight="400" fill="#455973" text-anchor="start">普通消息批次</text>
+<path d="M1309 411 L1309 424 L1086 424 L1086 443" fill="none" stroke="#33857b" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#teal-arrow)"/>
+<path d="M1309 411 L1309 443" fill="none" stroke="#33857b" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#teal-arrow)"/>
+<path d="M1309 424 L1532 424 L1532 443" fill="none" stroke="#33857b" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#teal-arrow)"/>
+<rect x="982" y="551" width="654" height="78" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="1002" y="583" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">分类与模式分流</text>
+<text x="1002" y="608" font-size="17" font-weight="400" fill="#455973" text-anchor="start">off 本地观察 · shadow 只分类 · active 可生成回复</text>
+<path d="M1086 515 L1086 531 L1309 531 L1309 551" fill="none" stroke="#33857b" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#teal-arrow)"/>
+<path d="M1309 515 L1309 531" fill="none" stroke="#33857b" stroke-width="2.1" stroke-linejoin="round"/>
+<path d="M1532 515 L1532 531 L1309 531" fill="none" stroke="#33857b" stroke-width="2.1" stroke-linejoin="round"/>
+<rect x="982" y="663" width="654" height="76" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="1002" y="695" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">Action Gate → 回复生成</text>
+<text x="1002" y="720" font-size="17" font-weight="400" fill="#455973" text-anchor="start">仅处理可参与候选 · 复核同群快照、权限与任务优先级</text>
+<rect x="982" y="769" width="654" height="77" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="1002" y="801" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">Delivery Guard</text>
+<text x="1002" y="826" font-size="17" font-weight="400" fill="#455973" text-anchor="start">复核时效和群权限 · 共享发送配额 · 原子记账</text>
+<path d="M1309 629 L1309 663" fill="none" stroke="#33857b" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#teal-arrow)"/>
+<path d="M1309 739 L1309 769" fill="none" stroke="#33857b" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#teal-arrow)"/>
+<path d="M1309 846 L1309 907" fill="none" stroke="#33857b" stroke-width="2.1" stroke-linejoin="round" marker-end="url(#teal-arrow)"/>
+<rect x="60" y="907" width="1600" height="85" rx="17" fill="#1d3654" stroke="none" stroke-width="1.5"/>
+<text x="86" y="944" font-size="26" font-weight="700" fill="#ffffff" text-anchor="start">统一 QQ 出站与回执</text>
+<text x="86" y="973" font-size="17" font-weight="400" fill="#d1e0f2" text-anchor="start">经 OneBot V11 向 LLBot 发出请求 · Agent 和社交投递校验完整回执 · 出站熔断适用于所有发送</text>
+<text x="1634" y="945" font-size="17" font-weight="600" fill="#b7e2d7" text-anchor="end">P3 确认后可开启 P4 短接话窗口</text>
+<text x="1634" y="974" font-size="16" font-weight="400" fill="#d1e0f2" text-anchor="end">以 QQ 客户端实际显示核对送达</text>
+<rect x="60" y="1027" width="463" height="99" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="80" y="1059" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">共享模型端点</text>
+<text x="80" y="1084" font-size="17" font-weight="400" fill="#455973" text-anchor="start">MiniMax · Agent 调用、社交分类及回复生成</text>
+<text x="80" y="1105" font-size="15" font-weight="400" fill="#455973" text-anchor="start">Agent 与社交分别使用各自的客户端配置与预算</text>
+<rect x="545" y="1027" width="520" height="99" rx="15" fill="#fff" stroke="#d2deeb" stroke-width="1.5"/>
+<text x="565" y="1059" font-size="22" font-weight="700" fill="#14243d" text-anchor="start">脱敏观测 P5.1</text>
+<text x="565" y="1084" font-size="17" font-weight="400" fill="#455973" text-anchor="start">社交阶段事件 social_participation → social_analysis</text>
+<text x="565" y="1105" font-size="15" font-weight="400" fill="#455973" text-anchor="start">按运行和候选离线核对拒绝原因、耗时与回执</text>
+<rect x="1087" y="1027" width="573" height="99" rx="15" fill="#f4efff" stroke="#a998ce" stroke-width="1.5" stroke-dasharray="8 6"/>
+<text x="1107" y="1059" font-size="22" font-weight="700" fill="#463574" text-anchor="start">离线策略预览 P5.2-A</text>
+<text x="1107" y="1084" font-size="17" font-weight="400" fill="#5f527a" text-anchor="start">活跃度计量 · 参与档位 · 时机与软硬额度计算</text>
+<text x="1107" y="1107" font-size="15" font-weight="400" fill="#5f527a" text-anchor="start">合成时间序列与固定策略对照 · 仅离线运行</text>
+<text x="60" y="1164" font-size="16" font-weight="400" fill="#455973" text-anchor="start">当前工作区实现。Agent 会话历史、群上下文和接话窗口使用各自的内存状态。</text>
+</svg>

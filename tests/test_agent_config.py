@@ -241,6 +241,17 @@ def test_session_settings_env_overrides_dotenv(enabled_env, tmp_path):
     assert config.session == SessionConfig(max_turns=6, max_chars=5700, idle_timeout=2.5, max_sessions=17)
 
 
+def test_group_queue_setting_is_opt_in_and_env_overrides_dotenv(enabled_env, tmp_path):
+    assert not AgentConfig.from_env(enabled_env, env_file=None).group_queue_enabled
+    env_file = tmp_path / ".env"
+    env_file.write_text("AGENT_GROUP_QUEUE_ENABLED=true\n", encoding="utf-8")
+    assert AgentConfig.from_env(enabled_env, env_file=env_file).group_queue_enabled
+    override = {**enabled_env, "AGENT_GROUP_QUEUE_ENABLED": "false"}
+    assert not AgentConfig.from_env(override, env_file=env_file).group_queue_enabled
+    with pytest.raises(LLMConfigurationError, match="AGENT_GROUP_QUEUE_ENABLED"):
+        AgentConfig.from_env({**enabled_env, "AGENT_GROUP_QUEUE_ENABLED": "invalid"}, env_file=None)
+
+
 @pytest.mark.parametrize(("key", "value"), [
     ("MAX_TURNS", "0"),
     ("MAX_CHARS", "1.5"),

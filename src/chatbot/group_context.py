@@ -3,7 +3,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from time import monotonic
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from .perception import (
     NormalizedMessage,
@@ -11,6 +11,9 @@ from .perception import (
     read_social_flag,
     read_social_number,
 )
+
+if TYPE_CHECKING:
+    from .context_journal import ContextChangeJournal
 
 
 _MAX_ID = 2**63 - 1
@@ -196,10 +199,12 @@ class GroupContextManager:
         *,
         clock: Callable[[], float] = monotonic,
         on_event: Callable[[GroupContextEvent], None] | None = None,
+        journal: "ContextChangeJournal | None" = None,
     ) -> None:
         self._config = config
         self._clock = clock
         self._on_event = on_event
+        self._journal = journal
         self._groups: OrderedDict[GroupKey, _GroupHistory] = OrderedDict()
         self._revision = 0
 
@@ -218,6 +223,8 @@ class GroupContextManager:
 
         if history is not None and message.message_id in history.messages:
             original = history.messages[message.message_id].message
+            if self._journal is not None and original != message:
+                self._record_change(key, "conflict")
             self._report("duplicate", key, history, reference=_reference(original, history.messages))
             return False
 
@@ -225,6 +232,7 @@ class GroupContextManager:
             if len(self._groups) == self._config.max_groups:
                 evicted, _ = self._groups.popitem(last=False)
                 self._advance_revision()
+                self._record_change(evicted, "evicted")
                 self._report("evicted", evicted)
             history = _GroupHistory()
             self._groups[key] = history
@@ -234,14 +242,18 @@ class GroupContextManager:
 
         history.messages[message.message_id] = _ReceivedMessage(message, now)
         history.chars += len(message.text)
+        before_trim = len(history.messages)
         while len(history.messages) > self._config.max_messages or history.chars > self._config.max_chars:
             history.discard_oldest()
         history.revision = self._advance_revision()
         self._groups.move_to_end(key)
+        journal_kind = "capacity" if len(history.messages) < before_trim else kind
+        self._record_change(key, journal_kind, history)
         self._report(kind, key, history, reference=_reference(message, history.messages))
         return True
 
-    def snapshot(self, key: GroupKey) -> GroupContextSnapshot | None:
+    def snapshot(self, key: GroupKey, *, touch: bool = True) -> GroupContextSnapshot | None:
+        """Read live messages, optionally leaving the group's LRU position alone."""
         if not isinstance(key, GroupKey) or not _valid_key(key):
             return None
         history = self._groups.get(key)
@@ -250,7 +262,8 @@ class GroupContextManager:
         self._expire(key, history, self._clock())
         if not history.messages:
             return None
-        self._groups.move_to_end(key)
+        if touch:
+            self._groups.move_to_end(key)
         return GroupContextSnapshot(
             key, tuple(entry.message for entry in history.messages.values()), history.revision,
         )
@@ -263,6 +276,13 @@ class GroupContextManager:
     def prune(self) -> None:
         self._prune(self._clock())
 
+    def observe_duplicate(self, message: NormalizedMessage) -> None:
+        if self._journal is not None:
+            try:
+                self._journal.observe_duplicate(message, self._clock())
+            except Exception:
+                self._discard_journal()
+
     def clear(self, key: GroupKey | None = None) -> None:
         if key is not None and (not isinstance(key, GroupKey) or not _valid_key(key)):
             return
@@ -270,6 +290,7 @@ class GroupContextManager:
         for group_key in keys:
             if self._groups.pop(group_key, None) is not None:
                 self._advance_revision()
+                self._record_change(group_key, "cleared")
                 self._report("cleared", group_key)
 
     def _prune(self, now: float) -> None:
@@ -290,7 +311,29 @@ class GroupContextManager:
         history.revision = self._advance_revision()
         if not history.messages:
             del self._groups[key]
+        self._record_change(key, "expired", history)
         self._report("expired", key, history, expired=expired)
+
+    def _record_change(self, key: GroupKey, kind: str, history: _GroupHistory | None = None) -> None:
+        journal = self._journal
+        if journal is None:
+            return
+        try:
+            snapshot, expires_at = None, 0.0
+            if history is not None and history.messages:
+                snapshot = GroupContextSnapshot(
+                    key, tuple(entry.message for entry in history.messages.values()), history.revision,
+                )
+                expires_at = next(iter(history.messages.values())).received_at + self._config.message_ttl
+            journal.record(key, kind, snapshot, expires_at)
+        except Exception:
+            # An incomplete evidence trail cannot be used after a collector failure.
+            self._discard_journal()
+
+    def _discard_journal(self) -> None:
+        journal, self._journal = self._journal, None
+        if journal is not None:
+            journal.clear()
 
     def _advance_revision(self) -> int:
         self._revision += 1

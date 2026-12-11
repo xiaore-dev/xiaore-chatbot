@@ -26,8 +26,13 @@ CURRENT = NormalizedMessage(
 ])
 def test_valid_decisions(action, reason):
     response = LLMResponse(json.dumps({"action": action, "reason": reason}), (), "stop", None, "hidden")
-    decision = validate_decision(response, max_output_tokens=256)
+    decision = validate_decision(response)
     assert (decision.action, decision.reason) == (action, reason)
+
+
+def test_valid_decision_with_high_reported_completion_usage():
+    response = LLMResponse('{"action":"silent","reason":"uncertain"}', (), "stop", TokenUsage(30, 1200, 1230))
+    assert validate_decision(response).reason == "uncertain"
 
 
 @pytest.mark.parametrize("content", [
@@ -41,17 +46,17 @@ def test_valid_decisions(action, reason):
 ])
 def test_invalid_decisions(content):
     with pytest.raises(ValueError):
-        validate_decision(LLMResponse(content, (), "stop", None), max_output_tokens=256)
+        validate_decision(LLMResponse(content, (), "stop", None))
 
 
 @pytest.mark.parametrize("changes", [
     {"finish_reason": "length"}, {"finish_reason": "tool_calls"}, {"finish_reason": None},
-    {"tool_calls": (ToolCall("call", "add", "{}"),)}, {"usage": TokenUsage(30, 257, 287)},
+    {"tool_calls": (ToolCall("call", "add", "{}"),)},
 ])
 def test_invalid_model_envelope(changes):
     response = LLMResponse('{"action":"silent","reason":"uncertain"}', (), "stop", None)
     with pytest.raises(ValueError):
-        validate_decision(replace(response, **changes), max_output_tokens=256)
+        validate_decision(replace(response, **changes))
 
 
 def test_context_scope_candidate_boundary_and_reply_order():
@@ -73,6 +78,25 @@ def test_context_scope_candidate_boundary_and_reply_order():
     assert (result.revision, result.message_count) == (8, 3)
     assert all(str(item) not in result.payload for item in (KEY.bot_id, KEY.chat_id, CURRENT.sender_id, 55555))
     assert CURRENT.text not in DECISION_PROMPT
+
+
+def test_open_request_context_preserves_anonymous_recipients_in_background():
+    recipient, absent = 7643210, 9988776
+    earlier = replace(
+        CURRENT, message_id=2, text="这个先问你", mentions=(str(absent), str(recipient), KEY.bot_id, "all"),
+        segment_types=("at", "text"),
+    )
+    later = replace(CURRENT, message_id=3, sender_id=recipient, text="我查到了")
+    snapshot = GroupContextSnapshot(KEY, (earlier, CURRENT, later), 8)
+
+    packed = build_decision_context(snapshot, CANDIDATE, CURRENT, DecisionConfig())
+
+    payload = json.loads(packed.payload)
+    assert payload["candidate"] == {"order": 2, "member": 1, "text": CURRENT.text}
+    first_background, last_background = payload["background"]
+    assert last_background["member"] == 2
+    assert first_background["mentions"] == [3, last_background["member"], "bot", "all"]
+    assert all(str(value) not in packed.payload for value in (recipient, absent, KEY.bot_id))
 
 
 def test_context_limits_drop_background_and_reject_oversized_candidate():
@@ -112,12 +136,16 @@ def test_context_requires_current_candidate(snapshot):
 @pytest.mark.parametrize(("name", "value"), [
     ("MODE", "unexpected"), ("MODE", ""),
     ("MAX_CONTEXT_MESSAGES", "13"), ("MAX_CONTEXT_CHARS", "4001"),
-    ("TIMEOUT_SECONDS", "nan"), ("CANDIDATE_TTL", "0"), ("MAX_OUTPUT_TOKENS", "0"),
+    ("TIMEOUT_SECONDS", "nan"), ("CANDIDATE_TTL", "0"),
     ("MAX_INFLIGHT", "0"), ("TRANSFER_GROUP_ALLOWLIST", "invalid"),
 ])
 def test_invalid_decision_configuration(name, value):
     with pytest.raises(SocialConfigurationError):
         DecisionConfig.from_settings({f"SOCIAL_DECISION_{name}": value})
+
+
+def test_obsolete_output_token_limit_is_ignored():
+    assert DecisionConfig.from_settings({"SOCIAL_DECISION_MAX_OUTPUT_TOKENS": "0"}) == DecisionConfig()
 
 
 def test_decision_configuration_is_loaded_as_one_group(tmp_path):

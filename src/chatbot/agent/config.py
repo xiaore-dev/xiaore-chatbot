@@ -23,13 +23,13 @@ def _read_env_file(env_file: str | PathLike[str]) -> dict[str, str | None]:
     raise LLMConfigurationError("无法读取 Agent 的 .env 配置文件")
 
 
-def _parse_enabled(value: str) -> bool:
+def _parse_enabled(value: str, name: str = "AGENT_ENABLED") -> bool:
     value = value.lower()
     if value in {"true", "yes", "on", "1"}:
         return True
     if value in {"", "false", "no", "off", "0"}:
         return False
-    raise LLMConfigurationError("AGENT_ENABLED 必须是布尔值")
+    raise LLMConfigurationError(f"{name} 必须是布尔值")
 
 
 def _parse_timeout(value: str) -> float:
@@ -95,10 +95,13 @@ class AgentConfig:
     timeout: float = 30.0
     max_retries: int = 0
     session: SessionConfig = SessionConfig()
+    group_queue_enabled: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
             raise LLMConfigurationError("AGENT_ENABLED 必须是布尔值")
+        if not isinstance(self.group_queue_enabled, bool):
+            raise LLMConfigurationError("AGENT_GROUP_QUEUE_ENABLED 必须是布尔值")
         if not self.enabled:
             return
 
@@ -151,6 +154,7 @@ class AgentConfig:
             model=model_setting("AGENT_MODEL"),
             timeout=_parse_timeout(model_setting("AGENT_LLM_TIMEOUT", "30")),
             max_retries=_parse_retries(model_setting("AGENT_LLM_MAX_RETRIES", "0")),
+            group_queue_enabled=_parse_enabled(setting(values, "AGENT_GROUP_QUEUE_ENABLED"), "AGENT_GROUP_QUEUE_ENABLED"),
             session=SessionConfig(
                 max_turns=session_setting("MAX_TURNS", defaults.max_turns),
                 max_chars=session_setting("MAX_CHARS", defaults.max_chars),

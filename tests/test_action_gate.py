@@ -4,9 +4,12 @@ from threading import Barrier
 
 import pytest
 
-from chatbot.action_gate import ActionGate, ActiveConfig
+from chatbot.action_gate import ActionGate, ActiveConfig, ConversationActiveConfig
+from chatbot.conversation_decision import ConversationDecision, ConversationDecisionReason
 from chatbot.group_context import GroupKey
+from chatbot.observation_runtime import ObservationCandidate
 from chatbot.perception import SocialConfigurationError
+from chatbot.social_budget import HourlyLimit, SendBudget
 from chatbot.social_decision import DecisionAction, DecisionReason, SocialDecision
 from chatbot.social_gate import SocialCandidate
 
@@ -41,6 +44,37 @@ def evaluate(gate, item, decision=RESPOND, **options):
     return gate.evaluate(item, decision, **{"active": True, "authorized": True, **options})
 
 
+@pytest.mark.parametrize("hard_wins", [False, True])
+def test_concurrent_final_send_checks_share_existing_ledger(clock, hard_wins):
+    groups = frozenset({GROUP.chat_id, ANOTHER.chat_id})
+    gate = ActionGate(
+        ActiveConfig(group_allowlist=groups, max_global_hour=1 if hard_wins else 10), clock=clock,
+        conversation_active=ConversationActiveConfig(True, groups, groups),
+    )
+    decision = ConversationDecision(DecisionAction.RESPOND, ConversationDecisionReason.CASUAL_PARTICIPATION, ("m1",))
+    soft = SendBudget(HourlyLimit(10, 10 if hard_wins else 1), 0, 0)
+    options = dict(trigger_labels=frozenset({"m1"}), decided_at=0.0, active=True, authorized=True, soft_budget=soft)
+    admissions = [
+        gate.begin_conversation(ObservationCandidate(str(i), group, (i,), 1, 1, 0, 0), active=True, authorized=True)
+        for i, group in enumerate((GROUP, ANOTHER), 1)
+    ]
+    for admission in admissions:
+        assert gate.evaluate_conversation(admission, decision, **options).allowed
+
+    sync = Barrier(2)
+
+    def reserve(admission):
+        sync.wait(timeout=2)
+        return gate.evaluate_conversation(admission, decision, record_attempt=True, **options)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, admissions))
+    accepted, rejected = sorted(results, key=lambda value: not value.allowed)
+    assert accepted.allowed and accepted.global_used == 1
+    assert rejected.reason == "global_rate_limited" and rejected.soft_limited is not hard_wins
+    assert rejected.global_used == 1
+
+
 def test_active_defaults_and_setting_bundle(clock):
     config = ActiveConfig.from_settings({})
     assert config == ActiveConfig(frozenset(), 1.5, 300, 2, 12, 300, 8, 20)
@@ -63,7 +97,7 @@ def test_active_defaults_and_setting_bundle(clock):
     ("SETTLE_SECONDS", "-1"),
     ("SETTLE_SECONDS", "10.1"),
     ("SETTLE_SECONDS", "nan"),
-    ("COOLDOWN_SECONDS", "0"),
+    ("COOLDOWN_SECONDS", "-1"),
     ("COOLDOWN_SECONDS", "3600.1"),
     ("MAX_PER_GROUP_HOUR", "0"),
     ("MAX_PER_GROUP_HOUR", "61"),
@@ -147,6 +181,20 @@ def test_cooldown_and_group_hour_limit_use_rolling_monotonic_time(config, clock)
     assert evaluate(gate, candidate(clock, 3)).reason == "group_rate_limited"
     clock.now = 3600
     assert evaluate(gate, candidate(clock, 3), record_attempt=True).group_used == 2
+
+
+def test_zero_ordinary_cooldown_still_charges_the_hourly_budget(clock):
+    config = ActiveConfig.from_settings({
+        "SOCIAL_ACTIVE_GROUP_ALLOWLIST": str(GROUP.chat_id),
+        "SOCIAL_ACTIVE_COOLDOWN_SECONDS": "0",
+    })
+    gate = ActionGate(config, clock=clock)
+
+    first = evaluate(gate, candidate(clock), record_attempt=True)
+    second = evaluate(gate, candidate(clock, 2), record_attempt=True)
+    assert first.allowed and second.allowed and second.cooldown_remaining == 0
+    assert second.group_used == 2 and second.global_used == 2
+    assert evaluate(gate, candidate(clock, 3), record_attempt=True).reason == "group_rate_limited"
 
 
 @pytest.mark.parametrize("scope", [ANOTHER, GroupKey("qq", "222", 200), GroupKey("other", "100", 200)])

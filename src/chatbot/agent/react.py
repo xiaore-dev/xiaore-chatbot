@@ -41,6 +41,7 @@ class RunResult:
     tool_calls: int
     elapsed_seconds: float
     tool_failures: int = 0
+    recovered_tool_failures: int = 0
 
 
 class ReActEngine:
@@ -64,6 +65,9 @@ class ReActEngine:
         model_calls = 0
         tool_calls = 0
         tool_failures = 0
+        recovered_tool_failures = 0
+        rejected_tool = None
+        rejected_attempts = 0
 
         def finish(
             status: RunStatus, reason: TerminationReason, reply: str | None = None,
@@ -73,7 +77,10 @@ class ReActEngine:
                 "agent_run turn_id=%s status=%s reason=%s model_calls=%d tool_calls=%d elapsed=%.3f",
                 turn_id, status, reason, model_calls, tool_calls, elapsed,
             )
-            return RunResult(status, reason, reply, model_calls, tool_calls, elapsed, tool_failures)
+            return RunResult(
+                status, reason, reply, model_calls, tool_calls, elapsed,
+                tool_failures=tool_failures, recovered_tool_failures=recovered_tool_failures,
+            )
 
         history = deepcopy(list(messages))
         call_ids = {
@@ -127,6 +134,7 @@ class ReActEngine:
                     return finish(RunStatus.COMPLETED, TerminationReason.FINAL_REPLY, response.content)
 
                 history.append(response.to_assistant_message())
+                single_call = len(response.tool_calls) == 1
                 for call in response.tool_calls:
                     tool_started = clock()
                     remaining = deadline - tool_started
@@ -160,6 +168,19 @@ class ReActEngine:
                         turn_id, tool_calls, tool_name, result.code or "ok", clock() - tool_started,
                     )
                     tool_failures += int(not result.ok)
+                    # Associate a correction only with consecutive single calls to
+                    # the same tool that were rejected before the handler could run.
+                    if not single_call or call.name != rejected_tool:
+                        rejected_tool = None
+                        rejected_attempts = 0
+                    if single_call and result.code in {"invalid_json", "invalid_arguments"}:
+                        rejected_tool = call.name
+                        rejected_attempts += 1
+                    else:
+                        if result.ok:
+                            recovered_tool_failures += rejected_attempts
+                        rejected_tool = None
+                        rejected_attempts = 0
                     history.append({
                         "role": "tool", "tool_call_id": call.id, "content": result.to_json(),
                     })

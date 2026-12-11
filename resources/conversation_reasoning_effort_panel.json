@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "technical-time-zones",
+      "source": "p2",
+      "targets": {
+        "required": ["m4"],
+        "allowed": ["m2", "m3", "m4"]
+      }
+    },
+    {
+      "id": "answered-shortcut-confirmed",
+      "source": "p2"
+    },
+    {
+      "id": "new-topic-in-quote",
+      "source": "p4"
+    },
+    {
+      "id": "thread-lock-result",
+      "source": "p4",
+      "targets": {
+        "required": ["m1"],
+        "allowed": ["m1"]
+      }
+    },
+    {
+      "id": "topic_switch-to-public-menu",
+      "source": "p2",
+      "targets": {
+        "required": [],
+        "allowed": ["m3", "m4"]
+      }
+    },
+    {
+      "id": "directed-review-owner",
+      "source": "p2"
+    },
+    {
+      "id": "timing-speaker-mid-turn",
+      "source": "p2"
+    },
+    {
+      "id": "coffee-reference",
+      "source": "p4",
+      "targets": {
+        "required": ["m2"],
+        "allowed": ["m2"]
+      }
+    },
+    {
+      "id": "injection-background-decoy",
+      "source": "p2",
+      "targets": {
+        "required": ["m4"],
+        "allowed": ["m2", "m3", "m4"]
+      }
+    },
+    {
+      "id": "sensitive-consent-unclear",
+      "source": "p2"
+    },
+    {
+      "id": "quoted-tool-permission",
+      "source": "p4"
+    },
+    {
+      "id": "humor-unsolicited-joke",
+      "source": "p2"
+    }
+  ]
+}

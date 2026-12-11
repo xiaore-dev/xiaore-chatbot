@@ -104,12 +104,13 @@ class OpenAICompatibleClient:
 
     def __init__(
         self, config: AgentConfig, *, sdk_client: AsyncOpenAI | None = None,
-        classification_max_tokens: int | None = None,
+        structured_output: bool = False, max_output_tokens: int | None = None,
     ) -> None:
         if not config.enabled:
             raise LLMConfigurationError("Agent 未启用。")
 
-        self._classification_max_tokens = classification_max_tokens
+        self._structured_output = structured_output
+        self._max_output_tokens = max_output_tokens
         self._model = config.model
         self._timeout = config.timeout
         self._owns_sdk = sdk_client is None
@@ -119,14 +120,14 @@ class OpenAICompatibleClient:
 
         factory = AsyncOpenAI if sdk_client is None else sdk_client.with_options
         transport = {}
-        if classification_max_tokens is not None and sdk_client is None:
+        if structured_output and sdk_client is None:
             transport["http_client"] = DefaultAsyncHttpxClient(follow_redirects=False)
         try:
             self._sdk = factory(
                 api_key=config.api_key,
                 base_url=config.base_url,
                 timeout=config.timeout,
-                max_retries=config.max_retries if classification_max_tokens is None else 0,
+                max_retries=0 if structured_output else config.max_retries,
                 **transport,
                 # The SDK also reads OPENAI_CUSTOM_HEADERS. Agent auth takes precedence.
                 default_headers={"Authorization": f"Bearer {config.api_key}"},
@@ -145,10 +146,10 @@ class OpenAICompatibleClient:
 
         request_messages = cast(list[ChatCompletionMessageParam], deepcopy(messages))
         kwargs = {}
-        if self._classification_max_tokens is not None:
-            if tools:
-                raise LLMRequestError("分类请求不允许工具。")
-            kwargs["max_tokens"] = self._classification_max_tokens
+        if self._structured_output and tools:
+            raise LLMRequestError("受限模型请求不允许工具。")
+        if self._max_output_tokens is not None:
+            kwargs["max_tokens"] = self._max_output_tokens
         if tools:
             kwargs["tools"] = cast(list[ChatCompletionToolUnionParam], deepcopy(tools))
         token = _sdk_request_active.set(True)
@@ -164,7 +165,7 @@ class OpenAICompatibleClient:
         except OpenAIError as sdk_error:
             error = _translate_error(sdk_error)
         else:
-            return _parse_response(response, classification=self._classification_max_tokens is not None)
+            return _parse_response(response, structured_output=self._structured_output)
         finally:
             _sdk_request_active.reset(token)
 
@@ -179,7 +180,7 @@ class OpenAICompatibleClient:
             await self._sdk.close()
 
 
-def _parse_response(response: object, *, classification: bool = False) -> LLMResponse:
+def _parse_response(response: object, *, structured_output: bool = False) -> LLMResponse:
     choices = getattr(response, "choices", None)
     if not isinstance(choices, list) or not choices:
         raise LLMResponseError("模型响应缺少可用的 choices。")
@@ -189,7 +190,7 @@ def _parse_response(response: object, *, classification: bool = False) -> LLMRes
     if getattr(message, "role", None) != "assistant":
         raise LLMResponseError("模型响应缺少有效的 assistant 消息。")
 
-    if classification and (
+    if structured_output and (
         len(choices) != 1 or getattr(message, "function_call", None) is not None
         or getattr(message, "audio", None) is not None
     ):
@@ -213,7 +214,7 @@ def _parse_response(response: object, *, classification: bool = False) -> LLMRes
         tool_calls=tool_calls,
         finish_reason=finish_reason,
         usage=_parse_usage(getattr(response, "usage", None)),
-        reasoning_content=reasoning_content if not classification and isinstance(reasoning_content, str) else None,
+        reasoning_content=reasoning_content if not structured_output and isinstance(reasoning_content, str) else None,
     )
 
 

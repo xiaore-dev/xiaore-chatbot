@@ -22,6 +22,21 @@ _ERROR_MESSAGES = {
     "tool_error": "Tool execution failed or returned an invalid result.",
     "tool_timeout": "The tool exceeded its time limit.",
 }
+_ARGUMENT_ISSUES = {
+    "missing": "required",
+    "extra_forbidden": "unexpected_field",
+    "greater_than": "below_minimum",
+    "greater_than_equal": "below_minimum",
+    "less_than": "above_maximum",
+    "less_than_equal": "above_maximum",
+    "string_pattern_mismatch": "wrong_format",
+    "string_too_short": "too_short",
+    "too_short": "too_short",
+    "string_too_long": "too_long",
+    "too_long": "too_long",
+}
+_MAX_ARGUMENT_ISSUES = 4
+_MAX_ARGUMENT_FIELD_CHARS = 64
 
 
 class ToolArguments(BaseModel):
@@ -49,11 +64,29 @@ class ToolResult:
         return self._content
 
 
-def _failure(code: str) -> ToolResult:
-    return ToolResult(
-        json.dumps({"ok": False, "error": {"code": code, "message": _ERROR_MESSAGES[code]}}),
-        code=code,
-    )
+def _failure(code: str, *, issues: list[dict[str, str]] | None = None) -> ToolResult:
+    error: dict[str, Any] = {"code": code, "message": _ERROR_MESSAGES[code]}
+    if issues:
+        error["issues"] = issues
+    return ToolResult(json.dumps({"ok": False, "error": error}), code=code)
+
+
+def _argument_issues(error: ValidationError, properties: Collection[str]) -> list[dict[str, str]]:
+    issues: list[dict[str, str]] = []
+    for item in error.errors(include_url=False, include_context=False, include_input=False):
+        kind = item["type"]
+        fallback = "wrong_type" if kind.endswith("_type") else "invalid_value"
+        issue = {"code": _ARGUMENT_ISSUES.get(kind, fallback)}
+        location = item["loc"]
+        # Nested locations and extra keys can include model-supplied strings.
+        if location and isinstance(field := location[0], str) and field in properties:
+            if len(json.dumps(field)) - 2 <= _MAX_ARGUMENT_FIELD_CHARS:
+                issue["field"] = field
+        if issue not in issues:
+            issues.append(issue)
+            if len(issues) == _MAX_ARGUMENT_ISSUES:
+                break
+    return issues
 
 
 @dataclass(frozen=True)
@@ -162,8 +195,10 @@ class ToolRegistry:
         try:
             # JSON mode preserves the wire types specified by the generated schema.
             validated = tool.arguments_model.model_validate_json(arguments)
-        except ValidationError:
-            return _failure("invalid_arguments")
+        except ValidationError as error:
+            return _failure("invalid_arguments", issues=_argument_issues(
+                error, tool._parameters.get("properties", {}),
+            ))
         except Exception:
             return _failure("tool_error")
 

@@ -37,7 +37,7 @@ async def handle_help():
         "/choose <选项> - 用空格或竖线分隔选项\n"
         "/moyu - 随机获取摸鱼语录\n"
         "/猜拳 [石头|剪刀|布] - 玩一局石头剪刀布\n"
-        "/agent <任务内容> - 使用 Agent（群聊需 @机器人），/agent --reset 清空当前会话"
+        "/agent <任务内容> - 使用 Agent（私聊可直接发文字，群聊需 @机器人），/agent --reset 清空当前会话"
     )
 
 

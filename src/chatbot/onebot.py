@@ -6,12 +6,14 @@ from json import dumps, loads
 from logging import LogRecord, getLogger
 from math import isfinite
 from os import getenv
+from pathlib import Path
 from secrets import token_bytes
 from typing import Any
 
 from httpx2 import AsyncClient
 from nonebot.adapters.onebot.v11 import Adapter as OneBotAdapter
 from nonebot.adapters.onebot.v11 import Bot, Event, GroupMessageEvent, Message, MessageEvent, MessageSegment
+from nonebot.adapters.onebot.v11.event import GroupRecallNoticeEvent
 from nonebot.adapters.onebot.v11.exception import ApiNotAvailable
 from nonebot.adapters.onebot.v11.utils import handle_api_result
 from nonebot.drivers import HTTPClientMixin
@@ -28,6 +30,7 @@ from .perception import SocialConfig
 _at_diagnostics = getenv("CHATBOT_QQ_AT_DIAGNOSTICS") == "1"
 _diagnostic_key = token_bytes(16)
 _confirmed_http_request = ContextVar("onebot_confirmed_http_request", default=False)
+_message_apis = frozenset({"send_msg", "send_group_msg", "send_private_msg"})
 
 
 def _allow_http_log(_record: LogRecord) -> bool:
@@ -42,8 +45,12 @@ for _logger_name in (
 
 
 def _trace_ref(bot: Bot, event: GroupMessageEvent) -> str:
+    return _message_ref(bot.self_id, event.group_id, event.message_id)
+
+
+def _message_ref(bot_id: str, group_id: int, message_id: int) -> str:
     return blake2s(
-        f"{bot.self_id}:{event.group_id}:{event.message_id}".encode(), key=_diagnostic_key, digest_size=8,
+        f"{bot_id}:{group_id}:{message_id}".encode(), key=_diagnostic_key, digest_size=8,
     ).hexdigest()
 
 
@@ -74,6 +81,27 @@ class Adapter(OneBotAdapter):
 
     social_config = SocialConfig()
     begin_social_priority: Callable[[Bot, GroupMessageEvent], Callable[[], None] | None] | None = None
+    observe_context_boundary: Callable[[str, int | None], None] | None = None
+    _outbound_tripped = False
+
+    def _require_outbound(self) -> None:
+        if not self._outbound_tripped and (marker := getenv("CHATBOT_QQ_OUTBOUND_STOP_FILE")):
+            path = Path(marker)
+            try:
+                if not path.is_absolute():
+                    raise ValueError
+                # A missing parent is a configuration failure, not an absent marker.
+                path.parent.stat()
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    return
+            except (OSError, ValueError):
+                pass
+            self._outbound_tripped = True
+            logger.warning("qq_outbound status=tripped")
+        if self._outbound_tripped:
+            raise ApiNotAvailable
 
     @classmethod
     def json_to_event(cls, json_data):
@@ -87,11 +115,15 @@ class Adapter(OneBotAdapter):
                 # An extra echo can reach the store before the waiter removes its completed future.
                 return None
         event = super().json_to_event(envelope)
-        if _at_diagnostics and isinstance(event, GroupMessageEvent) and isinstance(json_data, dict):
+        if isinstance(event, GroupMessageEvent) and isinstance(json_data, dict):
             wire = json_data.get("message")
-            event.__dict__["_at_diagnostic_wire"] = (
-                "segments" if isinstance(wire, list) else "string" if isinstance(wire, str) else "other"
-            )
+            event.__dict__["_social_structured_message"] = isinstance(wire, list)
+            sender = json_data.get("sender")
+            event.__dict__["_social_bot_sender"] = isinstance(sender, dict) and sender.get("is_bot") is True
+            if _at_diagnostics:
+                event.__dict__["_at_diagnostic_wire"] = (
+                    "segments" if isinstance(wire, list) else "string" if isinstance(wire, str) else "other"
+                )
         return event
 
     def allows_perception(self, bot: Bot, event: GroupMessageEvent) -> bool:
@@ -114,6 +146,8 @@ class Adapter(OneBotAdapter):
         return receipt
 
     async def _call_api(self, bot: Bot, api: str, **data: Any) -> Any:
+        if api.removesuffix("_async") in _message_apis:
+            self._require_outbound()
         confirm_receipt = data.pop("_chatbot_confirm_receipt", False)
         if confirm_receipt and api == "send_msg" and not self.connections.get(bot.self_id):
             return await self._send_confirmed_http(bot, api, data)
@@ -122,12 +156,13 @@ class Adapter(OneBotAdapter):
     async def send_social_text(
         self, bot: Bot, group_id: int, text: str, admit: Callable[[], bool],
     ) -> object:
+        self._require_outbound()
         message = Message(MessageSegment.text(text))
         if self.connections.get(bot.self_id):
             if not admit():
                 return None
             # Awaitable Bot calling hooks could yield after the priority check.
-            return await super()._call_api(bot, "send_group_msg", group_id=group_id, message=message)
+            return await self._call_api(bot, "send_group_msg", group_id=group_id, message=message)
 
         return await self._send_confirmed_http(
             bot, "send_group_msg", {"group_id": group_id, "message": message}, admit=admit,
@@ -153,6 +188,7 @@ class Adapter(OneBotAdapter):
             )
             if admit is not None and not admit():
                 return None
+            self._require_outbound()
             token = _confirmed_http_request.set(True)
             try:
                 response = await client.send(request)
@@ -180,6 +216,20 @@ class Adapter(OneBotAdapter):
             looks_like_command(event, prefixes={*self.config.command_start, "/"}, nicknames=self.config.nickname),
         )
 
+    def trace_context_storage(self, bot: Bot, event: GroupMessageEvent, outcome: str) -> None:
+        if self._trace_group(bot, event):
+            logger.info("qq_at_diagnostic ref={} stage=context_storage outcome={}", _trace_ref(bot, event), outcome)
+
+    def trace_context_selection(
+        self, bot: Bot, event: GroupMessageEvent, turn_id: str, message_ids: tuple[int, ...],
+    ) -> None:
+        if self._trace_group(bot, event):
+            refs = ",".join(_message_ref(bot.self_id, event.group_id, message_id) for message_id in message_ids)
+            logger.info(
+                "qq_at_diagnostic ref={} stage=context_selected turn_id={} history_refs={}",
+                _trace_ref(bot, event), turn_id, refs or "none",
+            )
+
     def bot_connect(self, bot: Bot) -> None:
         native_handler = bot.handle_event
 
@@ -202,6 +252,12 @@ class Adapter(OneBotAdapter):
             await native_handler(event)
 
         async def handle_event(event: Event) -> None:
+            if (
+                self.observe_context_boundary is not None and isinstance(event, GroupRecallNoticeEvent)
+                and str(event.self_id) == bot.self_id and self.social_config.enabled
+                and event.group_id in self.social_config.group_allowlist
+            ):
+                self._context_boundary(bot.self_id, event.group_id)
             if isinstance(event, GroupMessageEvent) and self._trace_group(bot, event):
                 self._trace_message(bot, event, "inbound")
             release = None
@@ -222,6 +278,20 @@ class Adapter(OneBotAdapter):
 
         bot.handle_event = handle_event
         super().bot_connect(bot)
+        self._context_boundary(bot.self_id)
+
+    def bot_disconnect(self, bot: Bot) -> None:
+        try:
+            super().bot_disconnect(bot)
+        finally:
+            self._context_boundary(bot.self_id)
+
+    def _context_boundary(self, bot_id: str, group_id: int | None = None) -> None:
+        if self.observe_context_boundary is not None:
+            try:
+                self.observe_context_boundary(bot_id, group_id)
+            except Exception:
+                logger.warning("social_freshness status=boundary_error")
 
 
 if _at_diagnostics:

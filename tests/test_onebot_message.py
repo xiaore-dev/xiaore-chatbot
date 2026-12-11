@@ -3,7 +3,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment, PrivateMessageEvent
 
-from chatbot.onebot_message import looks_like_command, mentions_current_bot, normalize_onebot_message
+from chatbot.onebot_message import has_structured_bot_reply, looks_like_command, mentions_current_bot, normalize_onebot_message
 from chatbot.perception import NormalizedMessage
 
 
@@ -98,6 +98,36 @@ def test_native_cq_parser_distinguishes_escaped_text_from_structured_codes():
     assert result.mentions == ("1234567",)
     assert result.reply_to == 49
     assert result.segment_types == ("text", "at", "reply")
+
+
+@pytest.mark.parametrize(("segments", "structured", "expected"), [
+    ([{"type": "reply", "data": {"id": "49"}}, text("这句接得上")], True, True),
+    ([
+        {"type": "reply", "data": {"id": 49, "user_id": "1234567", "group_id": 3456789}},
+        {"type": "at", "data": {"qq": "1234567"}}, text("这句接得上"),
+    ], True, True),
+    ([{"type": "reply", "data": {"id": "49", "group_id": "88"}}, text("别群")], True, False),
+    ([{"type": "reply", "data": {"id": "49", "qq": "88"}}, text("非本账号")], True, False),
+    ([
+        {"type": "reply", "data": {"id": "49"}},
+        {"type": "at", "data": {"qq": "9988"}}, text("独立提及"),
+    ], True, False),
+    ([
+        {"type": "reply", "data": {"id": "49"}}, text("独立提及"),
+        {"type": "at", "data": {"qq": "1234567"}},
+    ], True, False),
+    ([
+        {"type": "reply", "data": {"id": "49"}},
+        {"type": "reply", "data": {"id": "49"}}, text("重复引用"),
+    ], True, False),
+    ([text("[CQ:reply,id=49]只有文本")], True, False),
+    ("[CQ:reply,id=49]从字符串解析出的段", False, False),
+])
+def test_social_quote_requires_structured_wire_and_matches_reported_scope(segments, structured, expected):
+    event = build_event(segments)
+    event.__dict__["_social_structured_message"] = structured
+    result = normalize_onebot_message(event, bot_id="1234567", max_chars=100)
+    assert has_structured_bot_reply(event, result) is expected
 
 
 def test_normalize_private_and_cap_text_by_characters():

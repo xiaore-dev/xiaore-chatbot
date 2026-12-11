@@ -3,7 +3,7 @@ import logging
 from collections.abc import Callable
 from typing import Literal
 
-from nonebot import get_driver, on_command
+from nonebot import get_driver, on_command, on_message
 from nonebot.adapters.onebot.v11 import (
     Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment, PrivateMessageEvent,
 )
@@ -18,12 +18,13 @@ from chatbot.agent.session import SessionKey, SessionManager
 from chatbot.agent.tools import build_qq_registry
 from chatbot.group_context import GroupKey
 from chatbot.onebot import Adapter, ConfirmedMessageData
-from chatbot.onebot_message import mentions_current_bot
+from chatbot.onebot_message import looks_like_command, mentions_current_bot
 from chatbot.wakeup import BotMessageRegistry
 
 
 USAGE = (
     "用法：/agent <任务内容>，例如 /agent 掷 2 颗六面骰。仅支持纯文本任务。\n"
+    "私聊可以直接发文字。\n"
     "群聊中先 @机器人，再输入 /agent <任务内容>。\n"
     "/agent --reset 清空当前会话。"
 )
@@ -71,11 +72,14 @@ async def start_agent() -> None:
             registry = build_qq_registry()
             _service = AgentService(
                 OpenAICompatibleClient(config), registry, sessions=SessionManager(config.session),
+                group_queue_enabled=config.group_queue_enabled,
             )
     except LLMConfigurationError as error:
         logger.warning("agent_startup status=configuration_error reason={}", error)
     else:
         logger.info("agent_startup status={}", "enabled" if config.enabled else "disabled")
+        if config.enabled and config.group_queue_enabled:
+            logger.info("agent_group_queue_startup status=enabled")
 
 
 @get_driver().on_shutdown
@@ -102,6 +106,24 @@ async def is_explicit_user_command(event: MessageEvent, command: str = RawComman
 agent_cmd = on_command(
     "agent", rule=is_explicit_user_command, force_whitespace=True, priority=10, block=True,
 )
+
+
+def is_private_text(bot: Bot, event: MessageEvent) -> bool:
+    if (
+        _service is None or not isinstance(event, PrivateMessageEvent)
+        or str(event.self_id) != bot.self_id or str(event.user_id) in bot.adapter.bots
+        or event.user_id == event.self_id or getattr(event.sender, "is_bot", False) is True
+    ):
+        return False
+    message = event.original_message
+    prefixes = {prefix for prefix in bot.adapter.config.command_start if prefix} | {"/"}
+    return (
+        all(segment.is_text() for segment in message) and bool(message.extract_plain_text().strip())
+        and not looks_like_command(event, prefixes=prefixes, nicknames=bot.adapter.config.nickname)
+    )
+
+
+private_text = on_message(rule=is_private_text, priority=20, block=False)
 
 
 def get_agent_service() -> AgentService | None:
@@ -183,9 +205,7 @@ async def run_agent_request(
         raise
 
 
-@agent_cmd.handle()
-async def handle_agent(bot: Bot, event: MessageEvent, args: Message = CommandArg()) -> None:
-    task = args.extract_plain_text().strip()
+async def _handle_task(bot: Bot, event: MessageEvent, task: str, *, command_args: Message | None = None) -> None:
     group = isinstance(event, GroupMessageEvent)
     if group and task and task != "--reset" and not mentions_current_bot(event, bot.self_id):
         return
@@ -195,7 +215,7 @@ async def handle_agent(bot: Bot, event: MessageEvent, args: Message = CommandArg
     )
     request = AgentRequest(session, task)
     service = _service
-    if not task or any(not segment.is_text() for segment in args):
+    if command_args is not None and (not task or any(not segment.is_text() for segment in command_args)):
         reply = AgentReply("usage", USAGE)
     elif len(task) > MAX_TASK_CHARS:
         reply = AgentReply("task_too_long", f"Agent 任务请控制在 {MAX_TASK_CHARS} 字以内。")
@@ -204,10 +224,20 @@ async def handle_agent(bot: Bot, event: MessageEvent, args: Message = CommandArg
     else:
         if group and _cancel_pending is not None:
             _cancel_pending(session)
-        if task == "--reset":
+        if command_args is not None and task == "--reset":
             reply = service.reset(request)
         else:
             await run_agent_request(bot, event, service, request)
             return
 
     await deliver(bot, event, request, reply)
+
+
+@agent_cmd.handle()
+async def handle_agent(bot: Bot, event: MessageEvent, args: Message = CommandArg()) -> None:
+    await _handle_task(bot, event, args.extract_plain_text().strip(), command_args=args)
+
+
+@private_text.handle()
+async def handle_private_text(bot: Bot, event: PrivateMessageEvent) -> None:
+    await _handle_task(bot, event, event.original_message.extract_plain_text().strip())

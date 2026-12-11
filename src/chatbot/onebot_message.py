@@ -76,6 +76,25 @@ def mentions_current_bot(event: GroupMessageEvent, bot_id: str) -> bool:
     return False
 
 
+def has_structured_bot_reply(event: GroupMessageEvent, message: NormalizedMessage) -> bool:
+    """Accept an actual reply segment. The continuation state verifies its confirmed anchor."""
+    segments = event.original_message
+    if (
+        getattr(event, "_social_structured_message", False) is not True or not segments
+        or segments[0].type != "reply" or message.reply_to is None or str(event.self_id) != message.bot_id
+        or event.group_id != message.chat_id
+    ):
+        return False
+    reply = segments[0].data
+    if not isinstance(reply, dict) or _segment_id(reply.get("id")) != message.reply_to:
+        return False
+    for field, expected in (("group_id", event.group_id), ("user_id", event.self_id), ("qq", event.self_id)):
+        if field in reply and _segment_id(reply[field]) != expected:
+            return False
+    start = 2 if len(segments) > 1 and _mention_target(segments[1]) == message.bot_id else 1
+    return start < len(segments) and all(segment.is_text() for segment in segments[start:])
+
+
 def exceeds_text_limit(event: OneBotMessageEvent, max_chars: int) -> bool:
     remaining = max_chars
     for segment in event.original_message:

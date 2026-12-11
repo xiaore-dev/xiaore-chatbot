@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from chatbot.agent.tool_registry import ToolArguments, ToolRegistry
 from chatbot.agent.tools import register_add_tool
@@ -85,6 +85,49 @@ async def test_registry_rejects_values_outside_the_schema(registry, arguments):
     assert outcome.ok is False
     assert outcome.code == "invalid_arguments"
     assert json.loads(outcome.to_json())["error"]["code"] == outcome.code
+
+
+@pytest.mark.asyncio
+async def test_registry_reports_only_safe_argument_corrections(registry):
+    class FeedbackArguments(CountArguments):
+        options: list[int]
+        required_field: int
+        label: str
+
+        @field_validator("label")
+        @classmethod
+        def reject_label(cls, value):
+            raise ValueError(f"private validator message: {value}")
+
+    async def must_not_execute(_arguments):
+        pytest.fail("Arguments that fail validation must not execute the tool.")
+
+    registry.register("feedback", "Test argument feedback.", FeedbackArguments, must_not_execute)
+
+    invalid = await registry.execute(
+        "feedback", '{"count":0,"options":["private value",true],"label":"private label","extra":1}',
+        allowed_tools={"feedback"}, timeout=1,
+    )
+    assert json.loads(invalid.to_json()) == {"ok": False, "error": {
+        "code": "invalid_arguments",
+        "message": "Tool arguments do not satisfy the tool schema.",
+        "issues": [
+            {"code": "below_minimum", "field": "count"},
+            {"code": "wrong_type", "field": "options"},
+            {"code": "required", "field": "required_field"},
+            {"code": "invalid_value", "field": "label"},
+        ],
+    }}
+
+    extra = await registry.execute(
+        "echo_count", '{"count":2,"private_key":"private value"}',
+        allowed_tools={"echo_count"}, timeout=1,
+    )
+    assert json.loads(extra.to_json()) == {"ok": False, "error": {
+        "code": "invalid_arguments",
+        "message": "Tool arguments do not satisfy the tool schema.",
+        "issues": [{"code": "unexpected_field"}],
+    }}
 
 
 @pytest.mark.asyncio

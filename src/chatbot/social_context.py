@@ -24,6 +24,7 @@ class SocialContext:
     message_count: int
     char_count: int
     serialized_bytes: int
+    history_message_ids: tuple[int, ...] = field(default=(), repr=False, compare=False)
 
 
 def _same_group(message: NormalizedMessage, key: GroupKey) -> bool:
@@ -140,6 +141,7 @@ def _bounded_context(
     return SocialContext(
         payload.decode("utf-8"), snapshot.revision, len(history),
         sum(len(message.text) for message in history), len(payload),
+        history_message_ids=tuple(message.message_id for message in reversed(history)),
     )
 
 

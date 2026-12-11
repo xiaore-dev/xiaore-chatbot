@@ -69,7 +69,7 @@ def function_call(call_id="call_1", name="roll_dice", arguments=' { "count": 2 }
 
 
 @asynccontextmanager
-async def mock_client(config, handler, *, default_headers=None, classification_max_tokens=None):
+async def mock_client(config, handler, *, default_headers=None, structured_output=False, max_output_tokens=None):
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     async with AsyncOpenAI(
         api_key="original-sdk-key",
@@ -79,7 +79,9 @@ async def mock_client(config, handler, *, default_headers=None, classification_m
         default_headers=default_headers,
         http_client=http_client,
     ) as sdk:
-        client = OpenAICompatibleClient(config, sdk_client=sdk, classification_max_tokens=classification_max_tokens)
+        client = OpenAICompatibleClient(
+            config, sdk_client=sdk, structured_output=structured_output, max_output_tokens=max_output_tokens,
+        )
         try:
             yield client
         finally:
@@ -456,12 +458,42 @@ async def test_classification_transport_has_zero_retries_and_no_tools(agent_conf
         return httpx.Response(status, json={"error": {"message": SERVICE_DETAIL}})
 
     messages = [{"role": "system", "content": "classify"}, {"role": "user", "content": USER_TEXT}]
-    async with mock_client(replace(agent_config, max_retries=3), transport, classification_max_tokens=256) as client:
+    async with mock_client(replace(agent_config, max_retries=3), transport, structured_output=True) as client:
         with pytest.raises(LLMRateLimitError if status == 429 else LLMServerError):
             await client.chat(messages)
         with pytest.raises(LLMRequestError):
             await client.chat(messages, [{"type": "function"}])
-    assert requests == [{"model": agent_config.model, "messages": messages, "max_tokens": 256}]
+    assert requests == [{"model": agent_config.model, "messages": messages}]
+
+
+@pytest.mark.parametrize(("base_url", "model", "structured_output", "max_output_tokens"), [
+    pytest.param("https://api.minimax.cn/v1", "MiniMax-M3.1-Flash", True, None, id="minimax-cn-decision"),
+    pytest.param("https://api.minimax.io/v1", "MiniMax-M3.1-Flash", True, None, id="minimax-io-decision"),
+    pytest.param("https://api.minimax.cn/v1", "MiniMax-M3", True, None, id="other-model"),
+    pytest.param("https://compatible.example.test/v1", "MiniMax-M3.1-Flash", True, None, id="other-host"),
+    pytest.param("https://api.minimax.cn/v1", "MiniMax-M3.1-Flash", True, REPLY_MAX_OUTPUT_TOKENS, id="social-reply"),
+    pytest.param("https://api.minimax.cn/v1", "MiniMax-M3.1-Flash", False, None, id="agent"),
+])
+async def test_request_sends_output_token_cap_only_when_explicitly_configured(
+    agent_config, base_url, model, structured_output, max_output_tokens,
+):
+    requests = []
+
+    def transport(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=completion())
+
+    config = replace(agent_config, base_url=base_url, model=model)
+    messages = [{"role": "user", "content": USER_TEXT}]
+    async with mock_client(
+        config, transport, structured_output=structured_output, max_output_tokens=max_output_tokens,
+    ) as client:
+        await client.chat(messages)
+
+    expected = {"model": model, "messages": messages}
+    if max_output_tokens is not None:
+        expected["max_tokens"] = max_output_tokens
+    assert requests == [expected]
 
 
 @pytest.mark.parametrize("legacy_call", [False, True])
@@ -472,7 +504,7 @@ async def test_classification_transport_discards_reasoning_and_rejects_legacy_fu
         message["function_call"] = {"name": "add", "arguments": "{}"}
 
     async with mock_client(
-        agent_config, lambda request: httpx.Response(200, json=completion(message)), classification_max_tokens=256,
+        agent_config, lambda request: httpx.Response(200, json=completion(message)), structured_output=True,
     ) as client:
         if legacy_call:
             with pytest.raises(LLMResponseError):
@@ -510,7 +542,8 @@ async def test_reply_generation_transport_is_capped_toolless_and_never_retries(a
     payload = json.dumps({"candidate": {"text": USER_TEXT}, "background": []})
     context = SocialContext(payload, 1, 1, len(USER_TEXT), len(payload.encode()))
     async with mock_client(
-        replace(agent_config, max_retries=3), transport, classification_max_tokens=REPLY_MAX_OUTPUT_TOKENS,
+        replace(agent_config, max_retries=3), transport,
+        structured_output=True, max_output_tokens=REPLY_MAX_OUTPUT_TOKENS,
     ) as client:
         result = await SocialReplyGenerator(client, max_reply_chars=300, timeout_seconds=8).generate(
             context, remaining_seconds=12,

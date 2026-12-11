@@ -1,0 +1,10 @@
+2026-12-11 Asia/Shanghai | 综合真实 QQ 验收 | 脱敏摘录
+10:20:57 隔离实例监听 127.0.0.1:8091。
+10:20:57 social_adaptive_startup activity_requested=True timing_requested=True budget_requested=True locally_configured_profiles=1
+10:20:57 social_freshness_startup status=collecting platform_evidence=unverified
+10:21:44 OneBot V11 反向 WebSocket 建立。
+10:22:50–10:24:27 收到群消息事件。隔离脚本没有接纳有效输入。
+10:24:30 stage_e_guard status=closed classifications=0 continuations=0 generations=0 inputs=0
+10:24:30 隔离实例正常退出。原日志无发送尝试、发送确认、供应商用量或候选级时效评估条目。
+封版复查 | 8090 有监听及双向 ESTABLISHED 连接，8091 无监听。真实 .env 与综合验收前备份逐字节一致。
+人工确认 | 用户随后确认综合真实 QQ 验收全部通过。当前可查日志未覆盖此次人工确认对应的成功候选。

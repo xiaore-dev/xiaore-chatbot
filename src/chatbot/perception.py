@@ -14,7 +14,7 @@ _DEFAULT_DEDUP_MAX_ENTRIES = 4096
 _MAX_QQ_ID = 2**63 - 1
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class NormalizedMessage:
     """A platform-neutral snapshot of one incoming message."""
 
@@ -74,6 +74,14 @@ def load_social_settings(
     wakeup_from_file = "SOCIAL_WAKEUP_ENABLED" in values
     buffer_from_file = "SOCIAL_BUFFER_ENABLED" in values
     gate_from_file = "SOCIAL_GATE_ENABLED" in values
+    observation_from_file = "SOCIAL_OBSERVATION_ENABLED" in values
+    activity_from_file = "SOCIAL_ACTIVITY_ENABLED" in values
+    timing_from_file = "SOCIAL_PARTICIPATION_TIMING_ENABLED" in values
+    budget_from_file = "SOCIAL_PARTICIPATION_BUDGET_ENABLED" in values
+    profiles_from_file = timing_from_file or budget_from_file or "SOCIAL_PARTICIPATION_TIMING_GROUP_PROFILES" in values
+    conversation_from_file = "SOCIAL_CONVERSATION_DECISION_ENABLED" in values
+    conversation_active_from_file = "SOCIAL_CONVERSATION_ACTIVE_ENABLED" in values
+    continuation_from_file = "SOCIAL_CONVERSATION_CONTINUATION_ENABLED" in values
     decision_from_file = "SOCIAL_DECISION_MODE" in values
     active_from_file = decision_from_file or "SOCIAL_ACTIVE_GROUP_ALLOWLIST" in values
     values.update({
@@ -82,6 +90,17 @@ def load_social_settings(
         and not (wakeup_from_file and name.startswith(("SOCIAL_WAKEUP_", "SOCIAL_BOT_MESSAGE_")))
         and not (buffer_from_file and name.startswith("SOCIAL_BUFFER_"))
         and not (gate_from_file and name.startswith("SOCIAL_GATE_"))
+        and not (observation_from_file and name.startswith("SOCIAL_OBSERVATION_"))
+        and not (activity_from_file and name.startswith("SOCIAL_ACTIVITY_"))
+        and not (timing_from_file and name.startswith("SOCIAL_PARTICIPATION_TIMING_"))
+        and not (budget_from_file and name.startswith("SOCIAL_PARTICIPATION_BUDGET_"))
+        and not (profiles_from_file and name == "SOCIAL_PARTICIPATION_TIMING_GROUP_PROFILES")
+        and not (conversation_from_file and name.startswith("SOCIAL_CONVERSATION_DECISION_"))
+        and not (continuation_from_file and name.startswith("SOCIAL_CONVERSATION_CONTINUATION_"))
+        and not (
+            conversation_active_from_file
+            and name.startswith(("SOCIAL_CONVERSATION_ACTIVE_", "SOCIAL_CONVERSATION_REPLY_"))
+        )
         and not (decision_from_file and name.startswith("SOCIAL_DECISION_"))
         and not (active_from_file and name.startswith("SOCIAL_ACTIVE_"))
     })

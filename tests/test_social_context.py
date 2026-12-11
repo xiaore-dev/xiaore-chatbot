@@ -139,10 +139,12 @@ def test_count_and_character_limits_keep_only_recent_complete_rows():
     payload = json.loads(limited.payload)
     assert [row["text"] for row in payload["context"]] == ["世界", "🙂"]
     assert limited.char_count == 3
+    assert limited.history_message_ids == (second.message_id, third.message_id)
     assert payload["current"]["reply_status"] == "unresolved"
 
     fewer_chars = build(window, trigger, max_messages=3, max_chars=2)
     assert [row["text"] for row in json.loads(fewer_chars.payload)["context"]] == ["🙂"]
+    assert fewer_chars.history_message_ids == (third.message_id,)
     fewer_messages = build(window, trigger, max_messages=1, max_chars=10)
     assert [row["text"] for row in json.loads(fewer_messages.payload)["context"]] == ["🙂"]
 

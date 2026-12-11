@@ -1,6 +1,6 @@
 [project]
 name = "chatbot"
-version = "0.0.4"
+version = "0.0.5"
 description = "A basic QQ chatbot built with NoneBot2 and OneBot V11"
 readme = "README.md"
 authors = [

@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import httpx2
 import pytest
@@ -31,6 +31,22 @@ def adapter():
     return adapter
 
 
+def test_adapter_connection_transitions_report_bot_boundary_and_preserve_native_registration(adapter):
+    adapter.bots = {}
+    adapter.driver = Mock()
+    callback = Mock()
+    adapter.observe_context_boundary = callback
+    first = Bot(adapter, "10")
+    adapter.bot_connect(first)
+    assert adapter.bots["10"] is first
+    adapter.bot_disconnect(first)
+    assert "10" not in adapter.bots
+    second = Bot(adapter, "10")
+    adapter.bot_connect(second)
+    assert adapter.bots["10"] is second
+    assert callback.call_args_list == [call("10", None)] * 3
+
+
 @pytest.mark.asyncio
 async def test_websocket_social_delivery_uses_native_echo_and_text_segment(adapter):
     requests = []
@@ -52,6 +68,50 @@ async def test_websocket_social_delivery_uses_native_echo_and_text_segment(adapt
     [request] = requests
     assert request["action"] == "send_group_msg" and request["params"] == TEXT_PARAMS
     assert isinstance(receipt, ConfirmedMessageData) and receipt["message_id"] == 12
+
+
+@pytest.mark.asyncio
+async def test_outbound_marker_blocks_queued_websocket_and_latches(adapter, monkeypatch, tmp_path):
+    marker = tmp_path / "stop"
+    monkeypatch.setenv("CHATBOT_QQ_OUTBOUND_STOP_FILE", str(marker))
+    send = Mock()
+    adapter.connections["10"] = SimpleNamespace(send=send)
+    bot = Bot(adapter, "10")
+    release = asyncio.Event()
+
+    async def queued_send():
+        await release.wait()
+        return await adapter.send_social_text(bot, 100, TEXT, lambda: True)
+
+    queued = asyncio.create_task(queued_send())
+    await asyncio.sleep(0)
+    marker.touch()
+    release.set()
+    with pytest.raises(ApiNotAvailable):
+        await queued
+    marker.unlink()
+    for api in ("send_msg", "send_group_msg", "send_private_msg", "send_msg_async"):
+        with pytest.raises(ApiNotAvailable):
+            await adapter._call_api(bot, api)
+    send.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_outbound_marker_is_checked_again_before_confirmed_http_send(adapter, monkeypatch, tmp_path):
+    marker = tmp_path / "stop"
+    monkeypatch.setenv("CHATBOT_QQ_OUTBOUND_STOP_FILE", str(marker))
+    respond = Mock()
+    monkeypatch.setattr(onebot, "AsyncClient", lambda **kwargs: httpx2.AsyncClient(
+        transport=httpx2.MockTransport(respond), **kwargs,
+    ))
+
+    def admit():
+        marker.touch()
+        return True
+
+    with pytest.raises(ApiNotAvailable):
+        await adapter.send_social_text(Bot(adapter, "10"), 100, TEXT, admit)
+    respond.assert_not_called()
 
 
 @pytest.mark.asyncio
